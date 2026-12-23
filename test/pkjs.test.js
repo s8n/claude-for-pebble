@@ -60,10 +60,43 @@ test('explains problems', () => {
   assert.equal(after((r) => r.respond(400, { error: { message: 'bad model' } })), 'Error 400: bad model');
   assert.match(after((r) => r.respond(200, 'nope')), /couldn't be read/);
   assert.match(after((r) => r.onerror()), /Network error/);
-  assert.match(after((r) => r.ontimeout()), /too long/);
   assert.match(after((r) => r.respond(200, { stop_reason: 'refusal', content: [] })), /can't help/);
   assert.match(after((r) => r.respond(200, { stop_reason: 'max_tokens', content: [{ type: 'thinking' }] })), /ran out of room/);
   assert.equal(after((r) => r.respond(200, reply('Cut', { stop_reason: 'max_tokens' }))), 'Cut…');
+});
+
+test('gives up on stalled requests without relying on XMLHttpRequest timeouts', () => {
+  for (const [extra, delay] of [[{}, 45000], [{ web_search_enabled: 'true' }, 120000]]) {
+    const app = startApp({ ...KEY, ...extra });
+    const request = app.ask('Hi', true);
+    const [timer] = app.timers.values();
+    assert.ok(timer.delay <= delay && timer.delay > delay - 1000);
+    timer.callback();
+    assert.match(app.lastSent().RESPONSE_TEXT, /too long/);
+    assert.ok(request.aborted);
+    request.respond(200, reply('late'));
+    assert.equal(app.sent.length, 1);
+  }
+});
+
+test('leaves no timer running after a reply, an error or a new chat', () => {
+  const app = startApp(KEY);
+  app.ask('One', true).respond(200, reply('1'));
+  assert.equal(app.timers.size, 0);
+  app.ask('Two').onerror();
+  assert.equal(app.timers.size, 0);
+  app.ask('Three');
+  app.ask('Four', true);
+  assert.equal(app.timers.size, 1);
+  app.requests.at(-1).respond(200, { stop_reason: 'pause_turn', content: [] });
+  assert.equal(app.timers.size, 1);
+});
+
+test('drops a pasted "Bearer" from MCP tokens', () => {
+  for (const [token, sent] of [['Bearer abc', 'abc'], [' bearer  abc', 'abc'], ['abc', 'abc'], ['Bearerabc', 'Bearerabc']]) {
+    const mcp_servers = JSON.stringify([{ type: 'url', url: 'https://a.example', name: 'a', authorization_token: token }]);
+    assert.equal(startApp({ ...KEY, mcp_servers }).ask('Hi', true).body.mcp_servers[0].authorization_token, sent);
+  }
 });
 
 test('asks for an API key when there is none', () => {

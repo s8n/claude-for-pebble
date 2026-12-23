@@ -6,7 +6,8 @@ const PKJS = path.join(__dirname, '..', 'src', 'pkjs');
 
 // Runs the phone-side app against stand-ins for the phone's APIs
 function startApp(stored = {}) {
-  const app = { stored: { ...stored }, sent: [], requests: [], logs: [], urls: [], failSends: 0, listeners: {} };
+  const app = { stored: { ...stored }, sent: [], requests: [], logs: [], urls: [], failSends: 0, listeners: {}, timers: new Map() };
+  let nextTimer = 1;
 
   class XMLHttpRequest {
     constructor() { this.headers = {}; }
@@ -23,6 +24,8 @@ function startApp(stored = {}) {
 
   const context = vm.createContext({
     XMLHttpRequest,
+    setTimeout: (callback, delay) => { app.timers.set(nextTimer, { callback, delay }); return nextTimer++; },
+    clearTimeout: (timer) => { app.timers.delete(timer); },
     console: { log: (message) => app.logs.push(String(message)) },
     localStorage: {
       getItem: (key) => (key in app.stored ? app.stored[key] : null),

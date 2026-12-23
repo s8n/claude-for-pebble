@@ -77,7 +77,8 @@ function buildRequest(settings, messages) {
     body.mcp_servers = servers.map(function (server) {
       var definition = { type: 'url', url: server.url, name: server.name };
       if (server.authorization_token) {
-        definition.authorization_token = server.authorization_token;
+        // The API adds "Bearer" itself, but it often gets pasted along with the token
+        definition.authorization_token = server.authorization_token.replace(/^\s*Bearer\s+/i, '');
       }
       return definition;
     });
@@ -139,10 +140,12 @@ function ask(settings, messages, callback) {
   var resumes = 0;
   var finished = false;
   var xhr = null;
+  var timer = null;
 
   function finish(ok, text) {
     if (!finished) {
       finished = true;
+      clearTimeout(timer);
       callback({ ok: ok, text: text });
     }
   }
@@ -192,7 +195,13 @@ function ask(settings, messages, callback) {
     Object.keys(request.headers).forEach(function (name) {
       xhr.setRequestHeader(name, request.headers[name]);
     });
-    xhr.timeout = request.body.tools ? remaining : Math.min(remaining, REQUEST_TIMEOUT_MS);
+
+    // XMLHttpRequest has no timeout property on iOS
+    clearTimeout(timer);
+    timer = setTimeout(function () {
+      finish(false, 'Claude took too long to answer.');
+      xhr.abort();
+    }, request.body.tools ? remaining : Math.min(remaining, REQUEST_TIMEOUT_MS));
 
     xhr.onload = function () {
       if (finished) {
@@ -216,9 +225,6 @@ function ask(settings, messages, callback) {
     xhr.onerror = function () {
       finish(false, 'Network error. Please check your phone\'s connection.');
     };
-    xhr.ontimeout = function () {
-      finish(false, 'Claude took too long to answer.');
-    };
 
     xhr.send(JSON.stringify(request.body));
   }
@@ -227,6 +233,7 @@ function ask(settings, messages, callback) {
 
   return function cancel() {
     finished = true;
+    clearTimeout(timer);
     xhr.abort();
   };
 }

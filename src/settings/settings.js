@@ -124,6 +124,13 @@
     element.querySelector('.server-tools').value = (limits.allowed_tools || []).join(', ');
     element.querySelector('.server-enabled').checked = limits.enabled !== false;
 
+    if (server.unusableHeaders && server.unusableHeaders.length) {
+      var warning = element.querySelector('.server-warning');
+      warning.textContent = 'This server may not work. Only a Bearer token can be sent, so this was not imported: ' +
+        server.unusableHeaders.join(', ') + '.';
+      warning.hidden = false;
+    }
+
     // Labels in a repeated template can't have fixed ids
     Array.prototype.forEach.call(element.querySelectorAll('.field'), function (field) {
       var id = 'server-field-' + addServer.nextId++;
@@ -240,13 +247,19 @@
         throw new Error('"' + ((server && server.name) || 'A server') + '" has no URL. Only remote servers work here.');
       }
       var headers = server.headers || {};
-      var bearer = /^Bearer\s+(.+)$/i.exec(headers.Authorization || headers.authorization || '');
+      var bearer = null;
+      var unusableHeaders = Object.keys(headers).filter(function (name) {
+        var match = name.toLowerCase() === 'authorization' && /^\s*Bearer\s+(.+)$/i.exec(headers[name]);
+        bearer = match || bearer;
+        return !match;
+      });
       var parsed = parseUrl(url);
       return {
         url: url,
         name: toServerName(String(server.name || '')) || (parsed ? suggestName(parsed) : ''),
         authorization_token: server.authorization_token || (bearer ? bearer[1] : ''),
-        tool_configuration: server.tool_configuration
+        tool_configuration: server.tool_configuration,
+        unusableHeaders: unusableHeaders
       };
     });
   }
@@ -356,7 +369,7 @@
     }
     var names = serverElements().map(function (element) { return readServer(element).name; });
     servers.forEach(function (server) {
-      addServer(server, names.indexOf(server.name) !== -1);
+      addServer(server, names.indexOf(server.name) !== -1 || server.unusableHeaders.length > 0);
     });
     importJson.value = '';
     $('import').open = false;
