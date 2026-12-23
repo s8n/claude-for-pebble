@@ -6,7 +6,6 @@ extern void show_chat_window_from_welcome(void);
 
 // Global state for the welcome window
 static Window *s_window;
-static Layer *s_status_bar_container;
 static StatusBarLayer *s_status_bar;
 static ClaudeSparkLayer *s_spark;
 static TextLayer *s_text_layer;

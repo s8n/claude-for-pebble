@@ -5,8 +5,14 @@
  * Chat Window - Displays conversation with Claude
  *
  * Shows a scrollable list of message bubbles with a footer.
- * Designed for dynamic message updates (streaming support).
+ * The phone holds the conversation history; the watch only keeps the messages
+ * it displays, sends one question at a time and waits for one reply.
  */
+
+// Largest question and reply, in bytes including the terminator.
+// CHAT_REPLY_BUFFER_SIZE must match MAX_REPLY_BYTES in src/pkjs/index.js.
+#define CHAT_QUESTION_BUFFER_SIZE 512
+#define CHAT_REPLY_BUFFER_SIZE 1024
 
 /**
  * Create the chat window.
@@ -31,3 +37,9 @@ void chat_window_set_footer_animating(bool animating);
  * @param iterator Dictionary iterator with message data
  */
 void chat_window_handle_inbox(DictionaryIterator *iterator);
+
+/**
+ * Handle a question that could not be delivered to the phone.
+ */
+void chat_window_handle_send_failed(void);
+

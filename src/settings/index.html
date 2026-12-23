@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Claude for Pebble</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <form id="form" novalidate>
+    <h1>Claude for Pebble</h1>
+
+    <section>
+      <h2>Account</h2>
+      <div class="field">
+        <label for="api-key">API key</label>
+        <div class="secret">
+          <input type="password" id="api-key" placeholder="sk-ant-…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-describedby="api-key-hint">
+          <button type="button" class="reveal" aria-label="Show API key">Show</button>
+        </div>
+        <p class="hint" id="api-key-hint">Create one at platform.claude.com. It is stored on this phone and sent only to the API.</p>
+      </div>
+    </section>
+
+    <section>
+      <h2>Claude</h2>
+      <div class="field">
+        <label for="model">Model</label>
+        <select id="model">
+          <option value="">Haiku 5.5: fastest, lowest cost</option>
+          <option value="claude-sonnet-5-6">Sonnet 5.6: balanced</option>
+          <option value="claude-opus-5-6">Opus 5.6: most capable, slower</option>
+          <option value="custom">Other…</option>
+        </select>
+      </div>
+      <div class="field" id="custom-model-field" hidden>
+        <label for="custom-model">Model ID</label>
+        <input type="text" id="custom-model" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <p class="error" hidden></p>
+      </div>
+      <div class="field">
+        <label for="system-message">Instructions</label>
+        <textarea id="system-message" rows="5"></textarea>
+        <div class="hint-row">
+          <p class="hint">Keep replies short. The watch shows about 1,000 characters.</p>
+          <button type="button" class="link" id="restore-instructions">Restore default</button>
+        </div>
+      </div>
+      <label class="switch-row">
+        <span>
+          <span class="switch-title">Web search</span>
+          <span class="hint">For current information. Billed per search.</span>
+        </span>
+        <input type="checkbox" id="web-search" class="switch">
+      </label>
+    </section>
+
+    <section>
+      <h2>MCP servers</h2>
+      <p class="hint">Connect remote MCP servers to give Claude more tools. Claude uses them without asking on the watch first, so only add servers you trust.</p>
+      <div id="servers"></div>
+      <button type="button" class="secondary" id="add-server">Add server</button>
+      <details id="import">
+        <summary>Import from JSON</summary>
+        <div class="field">
+          <label for="import-json">Server configuration</label>
+          <textarea id="import-json" class="code" rows="6" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder='{"mcpServers": {"example": {"url": "https://example.com/mcp"}}}'></textarea>
+          <p class="error" hidden></p>
+        </div>
+        <button type="button" class="secondary" id="import-button">Import</button>
+      </details>
+    </section>
+
+    <section>
+      <details id="advanced">
+        <summary>Advanced</summary>
+        <div class="field">
+          <label for="base-url">API URL</label>
+          <input type="url" id="base-url" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+          <p class="error" hidden></p>
+          <p class="hint">Change this only to use a proxy. It receives your API key.</p>
+        </div>
+        <button type="button" class="secondary danger" id="reset">Erase all settings</button>
+      </details>
+    </section>
+
+    <div class="save-bar">
+      <p class="error" id="form-error" role="alert" hidden></p>
+      <button type="submit" class="primary">Save</button>
+    </div>
+    <p class="footnote">Unofficial open-source app, not affiliated with Anthropic.</p>
+  </form>
+
+  <template id="server-template">
+    <div class="server">
+      <div class="server-header">
+        <button type="button" class="server-toggle" aria-expanded="false">
+          <span class="server-title"></span>
+          <span class="server-host"></span>
+        </button>
+        <input type="checkbox" class="switch server-enabled">
+      </div>
+      <div class="server-body" hidden>
+        <div class="field">
+          <label>URL</label>
+          <input type="url" class="server-url" placeholder="https://example.com/mcp" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+          <p class="error" hidden></p>
+        </div>
+        <div class="field">
+          <label>Name</label>
+          <input type="text" class="server-name" placeholder="example" maxlength="64" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+          <p class="error" hidden></p>
+        </div>
+        <div class="field">
+          <label>Access token (optional)</label>
+          <div class="secret">
+            <input type="password" class="server-token" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+            <button type="button" class="reveal" aria-label="Show access token">Show</button>
+          </div>
+        </div>
+        <div class="field">
+          <label>Allowed tools (optional)</label>
+          <input type="text" class="server-tools" placeholder="search, read_page" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+          <p class="hint">Tool names separated by commas. Leave empty to allow every tool.</p>
+        </div>
+        <button type="button" class="secondary danger server-remove">Remove server</button>
+      </div>
+    </div>
+  </template>
+
+  <script id="settings-data" type="application/json">__SETTINGS_DATA__</script>
+  <script src="settings.js"></script>
+</body>
+</html>

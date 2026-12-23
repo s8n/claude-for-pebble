@@ -4,6 +4,8 @@
 # Feel free to customize this to your needs.
 #
 import os.path
+import subprocess
+import sys
 
 top = '.'
 out = 'build'
@@ -25,6 +27,9 @@ def configure(ctx):
 
 def build(ctx):
     ctx.load('pebble_sdk')
+
+    # Must run before the JS files are collected below
+    subprocess.check_call([sys.executable, os.path.join(ctx.path.abspath(), 'tools', 'bundle_settings.py')])
 
     build_worker = os.path.exists('worker_src')
     binaries = []

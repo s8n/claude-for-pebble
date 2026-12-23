@@ -1,6 +1,8 @@
 #include "message_bubble.h"
 
 #define MESSAGE_PADDING 10
+#define MAX_TEXT_HEIGHT 4000
+#define ROUND_TEXT_INSET 8
 #define MESSAGE_FONT FONT_KEY_GOTHIC_24_BOLD
 
 struct MessageBubble {
@@ -34,40 +36,44 @@ MessageBubble* message_bubble_create(const char *text, bool is_user, int max_wid
   bubble->is_user = is_user;
   bubble->max_width = max_width;
 
-  // Calculate text size (account for padding so bubble doesn't exceed max_width)
-  GFont font = fonts_get_system_font(MESSAGE_FONT);
-  int available_text_width = max_width - (MESSAGE_PADDING * 2);
-  GSize text_size = graphics_text_layout_get_content_size(
-    text,
-    font,
-    GRect(0, 0, available_text_width, 2000),
-    GTextOverflowModeWordWrap,
-    GTextAlignmentLeft
-  );
-
-  // Bubble spans full width, height based on text + padding
-  int bubble_height = text_size.h + (MESSAGE_PADDING * 2);
-
   // Create container layer with background (full width)
-  bubble->layer = layer_create_with_data(GRect(0, 0, max_width, bubble_height), sizeof(MessageBubble*));
+  bubble->layer = layer_create_with_data(GRect(0, 0, max_width, 0), sizeof(MessageBubble*));
   layer_set_update_proc(bubble->layer, background_update_proc);
   *(MessageBubble**)layer_get_data(bubble->layer) = bubble;
 
-  // Create text layer (positioned to center vertically, with extra height for descenders)
-  bubble->text_layer = text_layer_create(GRect(
-    MESSAGE_PADDING,
-    MESSAGE_PADDING / 2,
-    text_size.w,
-    bubble_height - MESSAGE_PADDING
-  ));
+  // Create text layer (sized in message_bubble_layout)
+  bubble->text_layer = text_layer_create(GRectZero);
   text_layer_set_text(bubble->text_layer, text);
-  text_layer_set_font(bubble->text_layer, font);
-  text_layer_set_text_alignment(bubble->text_layer, GTextAlignmentLeft);
+  text_layer_set_font(bubble->text_layer, fonts_get_system_font(MESSAGE_FONT));
+  text_layer_set_text_alignment(bubble->text_layer, PBL_IF_ROUND_ELSE(GTextAlignmentCenter, GTextAlignmentLeft));
   text_layer_set_background_color(bubble->text_layer, GColorClear);
   text_layer_set_text_color(bubble->text_layer, GColorBlack);
   layer_add_child(bubble->layer, text_layer_get_layer(bubble->text_layer));
 
   return bubble;
+}
+
+void message_bubble_layout(MessageBubble *bubble, int y) {
+  if (!bubble) {
+    return;
+  }
+
+  Layer *text_layer = text_layer_get_layer(bubble->text_layer);
+  int text_width = bubble->max_width - (MESSAGE_PADDING * 2);
+
+  // Measure with room to spare
+  layer_set_frame(bubble->layer, GRect(0, y, bubble->max_width, MAX_TEXT_HEIGHT));
+  layer_set_frame(text_layer, GRect(MESSAGE_PADDING, MESSAGE_PADDING / 2, text_width, MAX_TEXT_HEIGHT));
+#if defined(PBL_ROUND)
+  text_layer_enable_screen_text_flow_and_paging(bubble->text_layer, ROUND_TEXT_INSET);
+#endif
+  GSize text_size = text_layer_get_content_size(bubble->text_layer);
+
+  // Bubble spans full width, height based on text + padding. The text is centered
+  // vertically, with extra height for descenders.
+  int bubble_height = text_size.h + (MESSAGE_PADDING * 2);
+  layer_set_frame(bubble->layer, GRect(0, y, bubble->max_width, bubble_height));
+  layer_set_frame(text_layer, GRect(MESSAGE_PADDING, MESSAGE_PADDING / 2, text_width, bubble_height - MESSAGE_PADDING));
 }
 
 void message_bubble_destroy(MessageBubble *bubble) {
@@ -84,43 +90,6 @@ void message_bubble_destroy(MessageBubble *bubble) {
   }
 
   free(bubble);
-}
-
-void message_bubble_set_text(MessageBubble *bubble, const char *text) {
-  if (!bubble || !bubble->text_layer) {
-    return;
-  }
-
-  // Update text
-  text_layer_set_text(bubble->text_layer, text);
-
-  // Recalculate text size (account for padding so bubble doesn't exceed max_width)
-  GFont font = fonts_get_system_font(MESSAGE_FONT);
-  int available_text_width = bubble->max_width - (MESSAGE_PADDING * 2);
-  GSize text_size = graphics_text_layout_get_content_size(
-    text,
-    font,
-    GRect(0, 0, available_text_width, 2000),
-    GTextOverflowModeWordWrap,
-    GTextAlignmentLeft
-  );
-
-  // Update bubble height (width stays at max_width)
-  int bubble_height = text_size.h + (MESSAGE_PADDING * 2);
-  GRect frame = layer_get_frame(bubble->layer);
-  frame.size.h = bubble_height;
-  layer_set_frame(bubble->layer, frame);
-
-  // Update text layer size and position (centered vertically with extra height for descenders)
-  GRect text_frame = GRect(
-    MESSAGE_PADDING,
-    MESSAGE_PADDING / 2,
-    text_size.w,
-    bubble_height - MESSAGE_PADDING
-  );
-  layer_set_frame(text_layer_get_layer(bubble->text_layer), text_frame);
-
-  layer_mark_dirty(bubble->layer);
 }
 
 Layer* message_bubble_get_layer(MessageBubble *bubble) {

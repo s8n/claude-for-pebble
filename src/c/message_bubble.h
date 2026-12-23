@@ -26,11 +26,13 @@ MessageBubble* message_bubble_create(const char *text, bool is_user, int max_wid
 void message_bubble_destroy(MessageBubble *bubble);
 
 /**
- * Update the text in the message bubble (for streaming support).
- * @param bubble The bubble to update
- * @param text The new text to display
+ * Position the bubble and size it to fit its text.
+ * Call this after adding the bubble's layer to a window: on round displays, the
+ * text is wrapped to follow the edge of the screen.
+ * @param bubble The bubble to lay out
+ * @param y Vertical position in the parent layer
  */
-void message_bubble_set_text(MessageBubble *bubble, const char *text);
+void message_bubble_layout(MessageBubble *bubble, int y);
 
 /**
  * Get the underlying Layer for adding to view hierarchy.

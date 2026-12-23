@@ -1,0 +1,189 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { startApp, reply, plain } = require('./helpers');
+
+const KEY = { api_key: 'sk-secret', settings_version: '2' };
+
+test('sends a question and returns the reply with its ID', () => {
+  const app = startApp(KEY);
+  const request = app.ask('Hi', true);
+  assert.equal(request.url, 'https://api.anthropic.com/v1/messages');
+  assert.equal(request.body.model, 'claude-haiku-5-5');
+  assert.deepEqual(request.body.output_config, { effort: 'low' });
+  assert.equal(request.headers['anthropic-beta'], undefined);
+  assert.equal(request.body.tools, undefined);
+  request.respond(200, { stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: 'Hello' }] });
+  assert.deepEqual(plain(app.sent), [{ REQUEST_ID: 101, RESPONSE_TEXT: 'Hello' }]);
+});
+
+test('long conversations start with the user and keep the newest question', () => {
+  const app = startApp(KEY);
+  for (let i = 0; i < 30; i++) {
+    const { messages } = app.ask(`Question ${i}`, i === 0).body;
+    assert.equal(messages[0].role, 'user');
+    messages.forEach((message, j) => assert.equal(message.role, j % 2 ? 'assistant' : 'user'));
+    assert.equal(messages.at(-1).content, `Question ${i}`);
+    assert.ok(messages.length <= 21);
+    app.requests.at(-1).respond(200, reply(`Answer ${i}`));
+  }
+});
+
+test('text that looks like the old role markers is sent as is', () => {
+  const app = startApp(KEY);
+  assert.deepEqual(plain(app.ask('what does [A] mean', true).body.messages), [{ role: 'user', content: 'what does [A] mean' }]);
+});
+
+test('a new chat forgets the old one and cancels its request', () => {
+  const app = startApp(KEY);
+  app.ask('One', true).respond(200, reply('1'));
+  const abandoned = app.ask('Two');
+  const request = app.ask('Three', true);
+  assert.ok(abandoned.aborted);
+  assert.equal(request.body.messages.length, 1);
+  abandoned.respond(200, reply('late'));
+  assert.equal(app.sent.length, 1);
+});
+
+test('failed questions are not remembered', () => {
+  const app = startApp(KEY);
+  app.ask('One', true).respond(500, '<html>');
+  assert.equal(app.lastSent().RESPONSE_TEXT, 'Error 500');
+  assert.equal(app.ask('Two').body.messages.length, 1);
+});
+
+test('explains problems', () => {
+  const app = startApp(KEY);
+  const after = (respond) => { respond(app.ask('Hi', true)); return app.lastSent().RESPONSE_TEXT; };
+  assert.match(after((r) => r.respond(401, '{}')), /API key was rejected/);
+  assert.match(after((r) => r.respond(429, '{}')), /Too many requests/);
+  assert.match(after((r) => r.respond(529, '{}')), /busy/);
+  assert.equal(after((r) => r.respond(400, { error: { message: 'bad model' } })), 'Error 400: bad model');
+  assert.match(after((r) => r.respond(200, 'nope')), /couldn't be read/);
+  assert.match(after((r) => r.onerror()), /Network error/);
+  assert.match(after((r) => r.ontimeout()), /too long/);
+  assert.match(after((r) => r.respond(200, { stop_reason: 'refusal', content: [] })), /can't help/);
+  assert.match(after((r) => r.respond(200, { stop_reason: 'max_tokens', content: [{ type: 'thinking' }] })), /ran out of room/);
+  assert.equal(after((r) => r.respond(200, reply('Cut', { stop_reason: 'max_tokens' }))), 'Cut…');
+});
+
+test('asks for an API key when there is none', () => {
+  const app = startApp();
+  app.ask('Hi', true);
+  assert.equal(app.requests.length, 0);
+  assert.match(app.lastSent().RESPONSE_TEXT, /No API key/);
+});
+
+test('resumes paused turns and keeps the final answer', () => {
+  const app = startApp({ ...KEY, web_search_enabled: 'true' });
+  const paused = [{ type: 'text', text: 'Let me look.' }, { type: 'server_tool_use', id: 't', name: 'web_search' }];
+  app.ask('Weather?', true).respond(200, { stop_reason: 'pause_turn', container: { id: 'c1' }, content: paused });
+  const resumed = app.requests.at(-1);
+  assert.equal(app.requests.length, 2);
+  assert.deepEqual(plain(resumed.body.messages.at(-1)), { role: 'assistant', content: paused });
+  assert.equal(resumed.body.container, 'c1');
+  resumed.respond(200, reply('', { content: [{ type: 'web_search_tool_result' }, { type: 'text', text: 'Sunny, ' }, { type: 'text', text: '20°.' }] }));
+  assert.equal(app.lastSent().RESPONSE_TEXT, 'Sunny, 20°.');
+  assert.deepEqual(plain(app.ask('And tomorrow?').body.messages[1]), { role: 'assistant', content: 'Sunny, 20°.' });
+});
+
+test('stops resuming a turn that never ends', () => {
+  const app = startApp(KEY);
+  app.ask('Hi', true);
+  for (let i = 0; i < 5; i++) {
+    app.requests.at(-1).respond(200, { stop_reason: 'pause_turn', content: [] });
+  }
+  assert.equal(app.requests.length, 5);
+  assert.match(app.lastSent().RESPONSE_TEXT, /No response/);
+});
+
+test('uses features the chosen model supports', () => {
+  const bodyFor = (model) => startApp({ ...KEY, model, web_search_enabled: 'true' }).ask('Hi', true).body;
+  for (const [model, tool, effort] of [
+    ['claude-haiku-5-5', 'web_search_20260318', true],
+    ['claude-opus-5-6', 'web_search_20260318', true],
+    ['claude-sonnet-4-6', 'web_search_20260318', false],
+    ['claude-haiku-4-5', 'web_search_20250305', false],
+    ['claude-sonnet-4-20250514', 'web_search_20250305', false],
+    ['my-model', 'web_search_20250305', false],
+  ]) {
+    const body = bodyFor(model);
+    assert.equal(body.tools[0].type, tool, model);
+    assert.equal('output_config' in body, effort, model);
+  }
+});
+
+test('sends MCP servers with a toolset each', () => {
+  const app = startApp({
+    ...KEY,
+    mcp_servers: JSON.stringify([
+      { type: 'url', url: 'https://a.example/mcp', name: 'a', authorization_token: 't' },
+      { type: 'url', url: 'https://b.example/mcp', name: 'b', tool_configuration: { enabled: true, allowed_tools: ['x'] } },
+      { type: 'url', url: 'https://c.example/mcp', name: 'c', tool_configuration: { enabled: false } },
+    ]),
+  });
+  const { body, headers } = app.ask('Hi', true);
+  assert.equal(headers['anthropic-beta'], 'mcp-client-2025-11-20');
+  assert.deepEqual(plain(body.mcp_servers), [
+    { type: 'url', url: 'https://a.example/mcp', name: 'a', authorization_token: 't' },
+    { type: 'url', url: 'https://b.example/mcp', name: 'b' },
+  ]);
+  assert.deepEqual(plain(body.tools), [
+    { type: 'mcp_toolset', mcp_server_name: 'a' },
+    { type: 'mcp_toolset', mcp_server_name: 'b', default_config: { enabled: false }, configs: { x: { enabled: true } } },
+  ]);
+});
+
+test('shortens replies to what the watch can hold', () => {
+  const app = startApp(KEY);
+  for (const [text, shortened] of [['a'.repeat(1023), false], ['a'.repeat(1024), true], ['😀'.repeat(400), true], ['é'.repeat(511), false]]) {
+    app.ask('Hi', true).respond(200, reply(text));
+    const sent = app.lastSent().RESPONSE_TEXT;
+    assert.ok(Buffer.byteLength(sent) <= 1023);
+    assert.equal(sent !== text, shortened);
+    assert.ok(!sent.includes('\uFFFD') && Buffer.from(sent).toString() === sent);
+  }
+});
+
+test('retries when the watch misses a message', () => {
+  const app = startApp(KEY);
+  app.failSends = 2;
+  app.ask('Hi', true).respond(200, reply('Hello'));
+  assert.equal(app.sent.length, 3);
+  app.sent.length = 0;
+  app.failSends = 10;
+  app.ask('Hi', true).respond(200, reply('Hello'));
+  assert.equal(app.sent.length, 3);
+});
+
+test('moves old saved defaults to the new ones, once, and keeps choices', () => {
+  const app = startApp({ api_key: 'k', model: 'claude-haiku-4-5', base_url: 'https://proxy.example' });
+  app.listeners.ready();
+  assert.deepEqual(app.stored, { api_key: 'k', base_url: 'https://proxy.example', settings_version: '2' });
+  assert.deepEqual(plain(app.lastSent()), { READY_STATUS: 1 });
+  app.stored.model = 'claude-haiku-4-5';
+  app.listeners.ready();
+  assert.equal(app.stored.model, 'claude-haiku-4-5');
+});
+
+test('saves settings, and ignores unreadable ones', () => {
+  const app = startApp(KEY);
+  const values = { api_key: 'new', system_message: '100% short', model: '' };
+  app.listeners.webviewclosed({ response: JSON.stringify(values) });
+  assert.equal(app.stored.system_message, '100% short');
+  app.listeners.webviewclosed({ response: encodeURIComponent(JSON.stringify(values)) });
+  assert.equal(app.stored.api_key, 'new');
+  for (const event of [undefined, {}, { response: '' }, { response: 'CANCELLED' }, { response: '%' }]) {
+    app.listeners.webviewclosed(event);
+  }
+  assert.equal(app.stored.api_key, 'new');
+});
+
+test('never logs secrets or conversations, nor sends settings to a server', () => {
+  const app = startApp(KEY);
+  app.listeners.ready();
+  app.listeners.showConfiguration();
+  app.listeners.webviewclosed({ response: JSON.stringify({ api_key: 'sk-secret' }) });
+  app.ask('private question', true).respond(400, { error: { message: 'x' } });
+  assert.doesNotMatch(app.logs.join('\n'), /sk-secret|private question/);
+  assert.match(app.urls[0], /^data:text\/html/);
+});

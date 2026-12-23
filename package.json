@@ -1,11 +1,14 @@
 {
   "name": "inference",
   "author": "Ilia Breitburg",
-  "version": "1.14.0",
+  "version": "1.15.0",
   "keywords": [
     "pebble-app"
   ],
   "private": true,
+  "scripts": {
+    "test": "python3 tools/bundle_settings.py && node --test test/*.test.js"
+  },
   "dependencies": {},
   "pebble": {
     "displayName": "Claude",
@@ -15,7 +18,9 @@
     "targetPlatforms": [
       "basalt",
       "diorite",
-      "emery"
+      "flint",
+      "emery",
+      "gabbro"
     ],
     "watchapp": {
       "watchface": false
@@ -25,8 +30,9 @@
     ],
     "messageKeys": [
       "REQUEST_CHAT",
+      "REQUEST_ID",
+      "NEW_CHAT",
       "RESPONSE_TEXT",
-      "RESPONSE_END",
       "READY_STATUS"
     ],
     "resources": {
