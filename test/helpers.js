@@ -42,6 +42,7 @@ function startApp(stored = {}, globals = {}) {
       removeItem: (key) => { delete app.stored[key]; },
     },
     Pebble: {
+      permissions: globals.permissions,
       addEventListener: (name, listener) => { app.listeners[name] = listener; },
       openURL: (url) => app.urls.push(url),
       sendAppMessage: (message, onSuccess, onFailure) => {

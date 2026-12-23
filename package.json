@@ -1,7 +1,7 @@
 {
   "name": "inference",
   "author": "Ilia Breitburg + ave",
-  "version": "1.20.0",
+  "version": "1.21.0",
   "keywords": [
     "pebble-app"
   ],
@@ -27,6 +27,18 @@
     },
     "capabilities": [
       "configurable"
+    ],
+    "usesPermissions": [
+      {
+        "name": "Internet",
+        "parameters": {
+          "domains": [
+            "api.anthropic.com"
+          ]
+        },
+        "reason": "To send your questions to Claude",
+        "required": true
+      }
     ],
     "messageKeys": [
       "REQUEST_CHAT",

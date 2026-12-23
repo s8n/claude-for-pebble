@@ -4,6 +4,7 @@
 var createActivity = require('./activity').createActivity;
 var createReader = require('./stream').createReader;
 var fetchRequest = require('./fetch_request');
+var permission = require('./permission');
 
 // Thinking counts towards this too, so it is far more than a reply needs. The
 // system prompt is what keeps replies short.
@@ -371,6 +372,18 @@ function ask(settings, conversation, onActivity, callback) {
     }
   }
 
+  // For failures that can also mean that the Pebble app blocked the request. It was
+  // never sent in that case, so no tool has run.
+  function unlessBlocked(callback) {
+    permission.findProblem(settings.baseUrl, function (problem) {
+      if (problem) {
+        fail(problem);
+      } else if (!finished) {
+        callback();
+      }
+    });
+  }
+
   function handleError() {
     console.log('API error ' + xhr.status);
 
@@ -455,6 +468,10 @@ function ask(settings, conversation, onActivity, callback) {
       if (finished) {
         return;
       }
+      if (xhr.status === 403) {
+        unlessBlocked(handleError);
+        return;
+      }
       if (xhr.status !== 200) {
         handleError();
         return;
@@ -475,7 +492,9 @@ function ask(settings, conversation, onActivity, callback) {
       handleResponse(response);
     };
     xhr.onerror = function () {
-      fail('Network error. Please check your phone\'s connection.', true);
+      unlessBlocked(function () {
+        fail('Network error. Please check your phone\'s connection.', true);
+      });
     };
 
     xhr.send(JSON.stringify(request.body));

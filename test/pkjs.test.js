@@ -565,3 +565,30 @@ test('does not use fetch with other services or without activity', () => {
     assert.equal(calls.length, 0);
   }
 });
+
+test('explains when the Pebble app blocks a request', async () => {
+  const ask = async (stored, state, respond) => {
+    const asked = [];
+    const permissions = { query: (name) => { asked.push(name); return state ? Promise.resolve(state) : Promise.reject(new Error()); } };
+    const app = startApp(stored, { permissions });
+    respond(app.ask('Tick off fries', true));
+    await settle();
+    return { app, asked, text: app.lastSent().RESPONSE_TEXT };
+  };
+  const drop = (request) => request.onerror();
+
+  const blocked = await ask({ ...KEY, ...TODONT }, 'prompt', drop);
+  assert.deepEqual(blocked.asked, ['Internet/api.anthropic.com']);
+  assert.match(blocked.text, /Not allowed to reach api\.anthropic\.com/);
+  assert.equal(blocked.app.lastSent().CAN_RETRY, 1);
+  // Nothing was sent, so there is nothing for Claude to check
+  assert.doesNotMatch(JSON.stringify(blocked.app.ask('Again').body.messages), /may already have made changes/);
+
+  assert.match((await ask(KEY, 'denied', (r) => r.respond(403, 'Forbidden'))).text, /Not allowed to reach/);
+  assert.match((await ask(KEY, 'granted', drop)).text, /Network error/);
+  assert.match((await ask(KEY, null, drop)).text, /Network error/);
+  assert.match((await ask(KEY, 'granted', (r) => r.respond(403, '{"error":{"message":"No access"}}'))).text, /Error 403: No access/);
+
+  const local = await ask({ ...KEY, base_url: 'http://192.168.1.5:8080/v1/messages' }, 'prompt', drop);
+  assert.deepEqual(local.asked, ['LocalNetwork']);
+});
