@@ -39,6 +39,11 @@ void chat_window_set_footer_animating(bool animating);
 void chat_window_handle_inbox(DictionaryIterator *iterator);
 
 /**
+ * Handle a question that was delivered to the phone.
+ */
+void chat_window_handle_sent(void);
+
+/**
  * Handle a question that could not be delivered to the phone.
  */
 void chat_window_handle_send_failed(void);

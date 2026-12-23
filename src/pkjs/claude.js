@@ -12,7 +12,13 @@ var TOTAL_TIMEOUT_MS = 120000;
 // How often to resume a turn that the API paused (stop_reason "pause_turn")
 var MAX_RESUMES = 4;
 
-var MCP_BETA = 'mcp-client-2025-11-20';
+// How often to try again when the API is busy, and the longest wait it may ask for
+var MAX_RETRIES = 2;
+var MAX_RETRY_DELAY_MS = 10000;
+
+// This version returns the tools of each server, to be sent back with the
+// conversation. Without that, the API asks every server again for each question.
+var MCP_BETA = 'mcp-client-2026-09-15';
 
 // Major version of a Claude model, or 0 if the name isn't recognized
 function modelGeneration(model) {
@@ -48,7 +54,17 @@ function enabledServers(settings) {
   });
 }
 
-function buildRequest(settings, messages) {
+// Claude doesn't know the date by itself, nor how old its knowledge is
+function systemPrompt(settings) {
+  var prompt = settings.systemMessage + '\n\nToday is ' + new Date().toDateString() + '.';
+  if (settings.webSearch) {
+    prompt += ' Your training data ends well before that. Search for anything that may have changed since,' +
+      ' such as news, prices, records and who holds an office, even when you feel sure.';
+  }
+  return prompt;
+}
+
+function buildRequest(settings, messages, system) {
   var servers = enabledServers(settings);
   var tools = [];
   var headers = {
@@ -59,7 +75,7 @@ function buildRequest(settings, messages) {
   var body = {
     model: settings.model,
     max_tokens: MAX_TOKENS,
-    system: settings.systemMessage,
+    system: system,
     messages: messages
   };
 
@@ -68,8 +84,19 @@ function buildRequest(settings, messages) {
     body.output_config = { effort: 'low' };
   }
 
+  // Every question sends the whole conversation, so let the API reuse the part it
+  // has seen. Other services behind a custom URL may not accept this.
+  if (/^https:\/\/api\.anthropic\.com\//.test(settings.baseUrl)) {
+    body.cache_control = { type: 'ephemeral' };
+  }
+
   if (settings.webSearch) {
-    tools.push({ type: webSearchType(settings.model), name: 'web_search', max_uses: 5 });
+    var search = { type: webSearchType(settings.model), name: 'web_search', max_uses: 5 };
+    if (search.type === 'web_search_20260318') {
+      // Leave out raw results that Claude has already filtered
+      search.response_inclusion = 'excluded';
+    }
+    tools.push(search);
   }
 
   if (servers.length > 0) {
@@ -114,10 +141,11 @@ function isThinking(block) {
   return block.type === 'thinking' || block.type === 'redacted_thinking';
 }
 
-// What to remember of an answer. Tool calls and their results have to stay, or
-// Claude later believes it never made them. Thinking is left out: the API ties it
-// to the exact conversation, which changes when old messages or settings do.
-function contentToRemember(content, text) {
+// The parts of an answer to send back with later questions. Tool calls and their
+// results have to stay, or Claude later believes it never made them. Thinking is
+// left out: the API ties it to the exact conversation, which changes when old
+// messages or settings do.
+function contentToRemember(content) {
   var called = {};
   var answered = {};
   content.forEach(function (block) {
@@ -128,18 +156,24 @@ function contentToRemember(content, text) {
     }
   });
 
-  var hasTools = false;
-  var kept = content.filter(function (block) {
+  return content.filter(function (block) {
     if (block.type === 'text') {
       // The API returns empty text at times, but doesn't accept it
       return !!(block.text && block.text.trim());
     }
+    if (block.type === 'mcp_tool_listing') {
+      // Saves asking the server for its tools again
+      return true;
+    }
     // A call that was cut off has no result, and can't be sent back without one
-    var isPaired = block.tool_use_id ? called[block.tool_use_id] : answered[block.id];
-    hasTools = hasTools || !!isPaired;
-    return !isThinking(block) && !!isPaired;
+    return !isThinking(block) && !!(block.tool_use_id ? called[block.tool_use_id] : answered[block.id]);
   });
-  return hasTools ? kept : text;
+}
+
+function hasToolResult(content) {
+  return content.some(function (block) {
+    return !!block.tool_use_id;
+  });
 }
 
 // The conversation without tool calls, or null if it has none
@@ -150,7 +184,7 @@ function withoutTools(messages) {
       return message;
     }
     changed = true;
-    return { role: message.role, content: extractText(message.content) };
+    return { role: message.role, content: extractText(message.content) || '(No answer)' };
   });
   return changed ? plain : null;
 }
@@ -175,30 +209,85 @@ function describeError(status, responseText) {
   return 'Error ' + status + (message ? ': ' + message : '');
 }
 
-// Ask Claude for the next message. Calls back once, with either
-// { ok: true, text, messages } where messages is the conversation to continue from,
-// or { ok: false, text } where text describes the problem.
+// How long to wait before trying again, or -1 to give up. Trying again must not
+// repeat what a tool did, so with MCP servers only a rate limit qualifies: that
+// is refused up front, while an overload can also happen halfway.
+function retryDelay(xhr, attempt, hasServers) {
+  var isBusy = xhr.status === 429 || (!hasServers && (xhr.status === 503 || xhr.status === 529));
+  if (!isBusy || attempt >= MAX_RETRIES) {
+    return -1;
+  }
+
+  // Not readable on every phone
+  var header = function (name) {
+    try {
+      return xhr.getResponseHeader(name);
+    } catch (e) {
+      return null;
+    }
+  };
+  var delay = parseFloat(header('retry-after')) * 1000 || 1000 * (attempt + 1);
+  return header('x-should-retry') === 'false' || delay > MAX_RETRY_DELAY_MS ? -1 : delay;
+}
+
+// Ask Claude for the next message. Calls back once, with:
+//   ok        whether there is an answer
+//   text      the answer, or a description of the problem
+//   messages  the conversation to continue from, or null if this question should
+//             be forgotten. Without an answer it can end with the question.
+//   mayHaveActed  without an answer: whether tools may have changed something
 // Returns a function that cancels the request; the callback is then never called.
 function ask(settings, conversation, callback) {
   var messages = conversation;
+  // Kept for the whole turn, as the API may refuse to resume a turn if it changes
+  var system = systemPrompt(settings);
+  var hasTools = settings.webSearch || enabledServers(settings).length > 0;
   var deadline = Date.now() + TOTAL_TIMEOUT_MS;
   var content = [];
   var container = null;
   var resumes = 0;
+  var retries = 0;
   var finished = false;
   var xhr = null;
   var timer = null;
 
-  function finish(ok, text) {
+  function finish(result) {
     if (!finished) {
       finished = true;
       clearTimeout(timer);
-      callback(ok ? {
-        ok: true,
-        text: text,
-        messages: conversation.concat({ role: 'assistant', content: contentToRemember(content, text) })
-      } : { ok: false, text: text });
+      callback(result);
     }
+  }
+
+  function succeed(text) {
+    var kept = contentToRemember(content);
+    var isPlain = kept.every(function (block) {
+      return block.type === 'text';
+    });
+    finish({
+      ok: true,
+      text: text,
+      messages: conversation.concat({ role: 'assistant', content: isPlain ? text : kept })
+    });
+  }
+
+  // isUnsure: the request may have been carried out without us hearing about it
+  function fail(text, isUnsure) {
+    var kept = contentToRemember(content);
+    var hasActed = hasToolResult(kept);
+    finish({
+      ok: false,
+      text: text,
+      messages: hasActed ? conversation.concat({ role: 'assistant', content: kept }) : conversation,
+      mayHaveActed: hasActed || (isUnsure && hasTools)
+    });
+  }
+
+  // The API won't accept this question, so sending it again would only break the
+  // questions that follow. What tools did before that is still worth knowing.
+  function reject(text) {
+    var hasActed = hasToolResult(content);
+    finish({ ok: false, text: text, messages: hasActed ? conversation : null, mayHaveActed: hasActed });
   }
 
   function handleResponse(response) {
@@ -208,36 +297,69 @@ function ask(settings, conversation, callback) {
     }
 
     if (response.stop_reason === 'refusal') {
-      finish(false, "Claude can't help with that one.");
+      reject("Claude can't help with that one.");
       return;
     }
 
-    if (response.stop_reason === 'pause_turn' && resumes < MAX_RESUMES) {
+    if (response.stop_reason === 'pause_turn') {
+      if (resumes >= MAX_RESUMES) {
+        fail('That took too many steps. Ask Claude to carry on.');
+        return;
+      }
       resumes++;
       messages = messages.concat({ role: 'assistant', content: response.content });
       send();
       return;
     }
 
+    var isCutOff = response.stop_reason === 'max_tokens' || response.stop_reason === 'model_context_window_exceeded';
     var text = extractText(content);
     if (!text) {
-      finish(false, response.stop_reason === 'max_tokens'
+      fail(isCutOff
         ? 'Claude ran out of room before answering. Try a simpler question.'
         : 'No response from Claude.');
       return;
     }
-    finish(true, response.stop_reason === 'max_tokens' ? text + '…' : text);
+    succeed(isCutOff ? text + '…' : text);
+  }
+
+  function handleError() {
+    console.log('API error ' + xhr.status);
+
+    // Earlier tool calls can be refused once their server or tool is turned
+    // off in settings. Nothing has run yet, so carry on without them.
+    var plain = xhr.status === 400 && resumes === 0 && withoutTools(conversation);
+    if (plain) {
+      conversation = messages = plain;
+      send();
+      return;
+    }
+
+    var delay = retryDelay(xhr, retries, enabledServers(settings).length > 0);
+    if (delay >= 0 && Date.now() + delay < deadline) {
+      retries++;
+      clearTimeout(timer);
+      timer = setTimeout(send, delay);
+      return;
+    }
+
+    var problem = describeError(xhr.status, xhr.responseText);
+    if (xhr.status === 400 || xhr.status === 413) {
+      reject(problem);
+    } else {
+      fail(problem, xhr.status >= 500);
+    }
   }
 
   function send() {
-    var request = buildRequest(settings, messages);
+    var request = buildRequest(settings, messages, system);
     if (container) {
       request.body.container = container;
     }
 
     var remaining = deadline - Date.now();
     if (remaining <= 0) {
-      finish(false, 'Claude took too long to answer.');
+      fail('Claude took too long to answer.');
       return;
     }
 
@@ -250,26 +372,16 @@ function ask(settings, conversation, callback) {
     // XMLHttpRequest has no timeout property on iOS
     clearTimeout(timer);
     timer = setTimeout(function () {
-      finish(false, 'Claude took too long to answer.');
+      fail('Claude took too long to answer.', true);
       xhr.abort();
-    }, request.body.tools ? remaining : Math.min(remaining, REQUEST_TIMEOUT_MS));
+    }, hasTools ? remaining : Math.min(remaining, REQUEST_TIMEOUT_MS));
 
     xhr.onload = function () {
       if (finished) {
         return;
       }
       if (xhr.status !== 200) {
-        console.log('API error ' + xhr.status);
-
-        // Earlier tool calls can be refused once their server or tool is turned
-        // off in settings. Nothing has run yet, so carry on without them.
-        var plain = xhr.status === 400 && resumes === 0 && withoutTools(conversation);
-        if (plain) {
-          conversation = messages = plain;
-          send();
-          return;
-        }
-        finish(false, describeError(xhr.status, xhr.responseText));
+        handleError();
         return;
       }
 
@@ -277,13 +389,13 @@ function ask(settings, conversation, callback) {
       try {
         response = JSON.parse(xhr.responseText);
       } catch (e) {
-        finish(false, "Claude's reply couldn't be read.");
+        fail("Claude's reply couldn't be read.", true);
         return;
       }
       handleResponse(response);
     };
     xhr.onerror = function () {
-      finish(false, 'Network error. Please check your phone\'s connection.');
+      fail('Network error. Please check your phone\'s connection.', true);
     };
 
     xhr.send(JSON.stringify(request.body));

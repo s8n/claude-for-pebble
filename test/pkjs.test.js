@@ -44,19 +44,103 @@ test('a new chat forgets the old one and cancels its request', () => {
   assert.equal(app.sent.length, 1);
 });
 
-test('failed questions are not remembered', () => {
+test('tells Claude about a question that failed, once', () => {
   const app = startApp(KEY);
   app.ask('One', true).respond(500, '<html>');
   assert.equal(app.lastSent().RESPONSE_TEXT, 'Error 500');
-  assert.equal(app.ask('Two').body.messages.length, 1);
+  const retry = app.ask('Try again');
+  assert.equal(retry.body.messages.length, 1);
+  assert.match(retry.body.messages[0].content, /^One\n\n\[App note: .*"Error 500"\]\n\nTry again$/);
+  retry.respond(200, reply('1'));
+  assert.equal(app.ask('Two').body.messages.at(-1).content, 'Two');
+  assert.deepEqual(plain(app.ask('New', true).body.messages), [{ role: 'user', content: 'New' }]);
+});
+
+test('warns Claude when a failed question may have changed something', () => {
+  const app = startApp({ ...KEY, ...TODONT });
+  app.ask('Add milk', true).onerror();
+  assert.match(app.ask('Try again').body.messages[0].content, /may already have made changes/);
+
+  // Known to have run before the turn failed
+  app.ask('Add milk', true).respond(200, { stop_reason: 'pause_turn', content: TOOL_TURN.slice(0, 5) });
+  app.requests.at(-1).onerror();
+  const { messages } = app.ask('Try again').body;
+  assert.deepEqual(plain(messages.slice(0, 2)), [
+    { role: 'user', content: 'Add milk' },
+    { role: 'assistant', content: TOOL_TURN.slice(2, 5) },
+  ]);
+  assert.match(messages[2].content, /^\[App note: .*may already have made changes.*\n\nTry again$/);
+  assert.equal(messages.length, 3);
+});
+
+test('forgets questions that the API rejects or refuses', () => {
+  const app = startApp(KEY);
+  app.ask('One', true).respond(200, reply('1'));
+  app.ask('Bad').respond(400, '{}');
+  app.ask('Worse').respond(200, { stop_reason: 'refusal', content: [] });
+  assert.deepEqual(plain(app.ask('Two').body.messages.map((m) => m.content)), ['One', '1', 'Two']);
+});
+
+test('keeps starting with the user when a failure follows a long conversation', () => {
+  const app = startApp(KEY);
+  for (let i = 0; i < 10; i++) app.ask(`Q${i}`, i === 0).respond(200, reply(`A${i}`));
+  app.ask('Fails').onerror();
+  const { messages } = app.ask('Again').body;
+  assert.ok(messages.length <= 21);
+  messages.forEach((m, i) => assert.equal(m.role, i % 2 ? 'assistant' : 'user'));
+});
+
+test('tries again when the API is busy, unless tools may have run', () => {
+  const app = startApp(KEY);
+  app.ask('Hi', true).respond(529, '{}', { 'retry-after': '3' });
+  assert.equal(app.sent.length, 0);
+  let [timer] = app.timers.values();
+  assert.equal(timer.delay, 3000);
+  timer.callback();
+  assert.equal(app.requests.length, 2);
+  app.requests.at(-1).respond(200, reply('Hello'));
+  assert.equal(app.lastSent().RESPONSE_TEXT, 'Hello');
+  assert.equal(app.timers.size, 0);
+
+  for (const headers of [{ 'retry-after': '60' }, { 'x-should-retry': 'false' }]) {
+    app.ask('Hi', true).respond(429, '{}', headers);
+    assert.match(app.lastSent().RESPONSE_TEXT, /Too many requests/);
+  }
+
+  const withTools = startApp({ ...KEY, ...TODONT });
+  withTools.ask('Add milk', true).respond(529, '{}');
+  assert.match(withTools.lastSent().RESPONSE_TEXT, /busy/);
+  withTools.ask('Add milk', true).respond(429, '{}');
+  assert.equal(withTools.timers.size, 1);
+});
+
+test('gives the date, and asks to look things up only if it can', () => {
+  const custom = { ...KEY, system_message: 'Be nice.' };
+  const today = `Be nice.\n\nToday is ${new Date().toDateString()}.`;
+  assert.equal(startApp(custom).ask('Hi', true).body.system, today);
+  const searching = startApp({ ...custom, web_search_enabled: 'true' }).ask('Hi', true).body.system;
+  assert.ok(searching.startsWith(today) && /Search for anything/.test(searching));
+});
+
+test('caches prompts on the Claude API only', () => {
+  assert.deepEqual(plain(startApp(KEY).ask('Hi', true).body.cache_control), { type: 'ephemeral' });
+  assert.equal(startApp({ ...KEY, base_url: 'https://proxy.example/v1/messages' }).ask('Hi', true).body.cache_control, undefined);
+});
+
+test('sends back the tools a server listed', () => {
+  const app = startApp({ ...KEY, ...TODONT });
+  const content = [{ type: 'mcp_tool_listing', mcp_server_name: 'todont', tools: [] }, { type: 'text', text: 'Hi.' }];
+  app.ask('Hi', true).respond(200, reply('', { content }));
+  assert.equal(app.lastSent().RESPONSE_TEXT, 'Hi.');
+  assert.deepEqual(plain(app.ask('Two').body.messages[1].content), content);
 });
 
 test('explains problems', () => {
   const app = startApp(KEY);
   const after = (respond) => { respond(app.ask('Hi', true)); return app.lastSent().RESPONSE_TEXT; };
   assert.match(after((r) => r.respond(401, '{}')), /API key was rejected/);
-  assert.match(after((r) => r.respond(429, '{}')), /Too many requests/);
-  assert.match(after((r) => r.respond(529, '{}')), /busy/);
+  assert.match(after((r) => r.respond(429, '{}', { 'x-should-retry': 'false' })), /Too many requests/);
+  assert.match(after((r) => r.respond(529, '{}', { 'x-should-retry': 'false' })), /busy/);
   assert.equal(after((r) => r.respond(400, { error: { message: 'bad model' } })), 'Error 400: bad model');
   assert.match(after((r) => r.respond(200, 'nope')), /couldn't be read/);
   assert.match(after((r) => r.onerror()), /Network error/);
@@ -187,7 +271,7 @@ test('stops resuming a turn that never ends', () => {
     app.requests.at(-1).respond(200, { stop_reason: 'pause_turn', content: [] });
   }
   assert.equal(app.requests.length, 5);
-  assert.match(app.lastSent().RESPONSE_TEXT, /No response/);
+  assert.match(app.lastSent().RESPONSE_TEXT, /too many steps/);
 });
 
 test('uses features the chosen model supports', () => {
@@ -216,7 +300,7 @@ test('sends MCP servers with a toolset each', () => {
     ]),
   });
   const { body, headers } = app.ask('Hi', true);
-  assert.equal(headers['anthropic-beta'], 'mcp-client-2025-11-20');
+  assert.equal(headers['anthropic-beta'], 'mcp-client-2026-09-15');
   assert.deepEqual(plain(body.mcp_servers), [
     { type: 'url', url: 'https://a.example/mcp', name: 'a', authorization_token: 't' },
     { type: 'url', url: 'https://b.example/mcp', name: 'b' },

@@ -63,6 +63,7 @@ static void outbox_failed_callback(DictionaryIterator *iterator, AppMessageResul
 
 static void outbox_sent_callback(DictionaryIterator *iterator, void *context) {
   APP_LOG(APP_LOG_LEVEL_DEBUG, "Outbox send success!");
+  chat_window_handle_sent();
 }
 
 // Function called by welcome window to transition to chat

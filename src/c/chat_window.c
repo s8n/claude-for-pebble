@@ -271,10 +271,7 @@ static void send_chat_request(const char *question) {
   if (result != APP_MSG_OK) {
     APP_LOG(APP_LOG_LEVEL_ERROR, "Failed to send question: %d", (int)result);
     chat_window_handle_send_failed();
-    return;
   }
-
-  s_is_new_chat = false;
 }
 
 // Stop waiting and show the reply, or what went wrong
@@ -448,6 +445,14 @@ void chat_window_handle_inbox(DictionaryIterator *iterator) {
   }
 
   finish_request(text_tuple->value->cstring);
+}
+
+void chat_window_handle_sent(void) {
+  // Only now does the phone know about the new conversation. Until then, the next
+  // question has to announce it again, or it would join the previous one.
+  if (s_waiting_for_response) {
+    s_is_new_chat = false;
+  }
 }
 
 void chat_window_handle_send_failed(void) {

@@ -13,9 +13,11 @@ function startApp(stored = {}) {
     constructor() { this.headers = {}; }
     open(method, url) { this.url = url; }
     setRequestHeader(name, value) { this.headers[name] = value; }
+    getResponseHeader(name) { return (this.responseHeaders || {})[name] || null; }
     send(body) { this.body = JSON.parse(body); app.requests.push(this); }
     abort() { this.aborted = true; }
-    respond(status, body) {
+    respond(status, body, headers) {
+      this.responseHeaders = headers;
       this.status = status;
       this.responseText = typeof body === 'string' ? body : JSON.stringify(body);
       this.onload();

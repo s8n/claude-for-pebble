@@ -14,9 +14,10 @@ var MAX_HISTORY_CHARACTERS = 200000;
 
 var SEND_ATTEMPTS = 3;
 
-// The current conversation. Only answered questions are added, so it always
-// starts with the user and alternates.
+// The current conversation. It always starts with the user and alternates, and
+// ends with a question only if that got no answer.
 var history = [];
+var failureNote = '';
 var cancelRequest = null;
 
 function utf8Length(character) {
@@ -67,12 +68,34 @@ function sendReadyStatus() {
   sendToWatch({ 'READY_STATUS': settings.load().apiKey ? 1 : 0 }, SEND_ATTEMPTS);
 }
 
+// Forget the oldest questions, each along with its answer
 function trimHistory(messages) {
-  var trimmed = messages.slice(-MAX_HISTORY);
-  while (trimmed.length > 2 && JSON.stringify(trimmed).length > MAX_HISTORY_CHARACTERS) {
+  var trimmed = messages;
+  while (trimmed.length > 2 &&
+         (trimmed.length > MAX_HISTORY || JSON.stringify(trimmed).length > MAX_HISTORY_CHARACTERS)) {
     trimmed = trimmed.slice(2);
   }
   return trimmed;
+}
+
+// Add a question to the conversation. If the last one failed, say so, as Claude
+// can't tell that from the messages alone.
+function addQuestion(messages, question) {
+  if (failureNote) {
+    question = failureNote + '\n\n' + question;
+  }
+
+  // Without an answer in between, both questions go in one message
+  var last = messages[messages.length - 1];
+  if (last && last.role === 'user') {
+    return messages.slice(0, -1).concat({ role: 'user', content: last.content + '\n\n' + question });
+  }
+  return messages.concat({ role: 'user', content: question });
+}
+
+function describeFailure(result) {
+  return '[App note: the question above got no answer. The user saw "' + result.text + '"' +
+    (result.mayHaveActed ? ' Tools may already have made changes for it, so check before repeating any.' : '') + ']';
 }
 
 function handleQuestion(question, requestId, isNewChat) {
@@ -84,17 +107,18 @@ function handleQuestion(question, requestId, isNewChat) {
   }
   if (isNewChat) {
     history = [];
+    failureNote = '';
   }
   if (!current.apiKey) {
     sendReply(requestId, 'No API key configured. Please add one in settings.');
     return;
   }
 
-  var messages = history.concat({ role: 'user', content: question });
-  cancelRequest = claude.ask(current, messages, function (result) {
+  cancelRequest = claude.ask(current, addQuestion(history, question), function (result) {
     cancelRequest = null;
-    if (result.ok) {
+    if (result.messages) {
       history = trimHistory(result.messages);
+      failureNote = result.ok ? '' : describeFailure(result);
     }
     sendReply(requestId, result.text);
   });
