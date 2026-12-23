@@ -98,7 +98,11 @@ function sendNextActivity() {
 }
 
 function sendReadyStatus() {
-  sendToWatch({ 'READY_STATUS': settings.load().apiKey ? 1 : 0 }, SEND_ATTEMPTS);
+  var current = settings.load();
+  sendToWatch({
+    'READY_STATUS': current.apiKey ? 1 : 0,
+    'HIDE_DISCLAIMER': current.hideDisclaimer ? 1 : 0
+  }, SEND_ATTEMPTS);
 }
 
 function handleQuestion(question, requestId, isNewChat) {

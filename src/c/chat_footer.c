@@ -5,6 +5,9 @@
 #define SPARK_SIZE 25
 #define PADDING 10
 
+// Persistent storage key. The others are in last_chat.c.
+#define KEY_DISCLAIMER_HIDDEN 50
+
 struct ChatFooter {
   Layer *layer;
   ClaudeSparkLayer *spark;
@@ -17,6 +20,8 @@ ChatFooter* chat_footer_create(int width) {
   if (!footer) {
     return NULL;
   }
+
+  bool is_hidden = persist_read_bool(KEY_DISCLAIMER_HIDDEN);
 
   // Calculate text dimensions
   int text_x = PADDING + SPARK_SIZE + PADDING;
@@ -33,7 +38,7 @@ ChatFooter* chat_footer_create(int width) {
 
 #if defined(PBL_ROUND)
   // Center the icon and text as a group
-  int spark_x = (width - (SPARK_SIZE + PADDING + text_size.w)) / 2;
+  int spark_x = (width - (is_hidden ? SPARK_SIZE : SPARK_SIZE + PADDING + text_size.w)) / 2;
   text_x = spark_x + SPARK_SIZE + PADDING;
   text_width = text_size.w;
 #else
@@ -41,7 +46,7 @@ ChatFooter* chat_footer_create(int width) {
 #endif
 
   // Calculate footer height dynamically (no top padding)
-  int content_height = text_size.h > SPARK_SIZE ? text_size.h : SPARK_SIZE;
+  int content_height = text_size.h > SPARK_SIZE && !is_hidden ? text_size.h : SPARK_SIZE;
   footer->height = content_height + PADDING;
 
   // Create container layer
@@ -64,9 +69,16 @@ ChatFooter* chat_footer_create(int width) {
   text_layer_set_text_alignment(footer->text_layer, GTextAlignmentLeft);
   text_layer_set_text_color(footer->text_layer, GColorDarkGray);
   text_layer_set_background_color(footer->text_layer, GColorClear);
+  layer_set_hidden(text_layer_get_layer(footer->text_layer), is_hidden);
   layer_add_child(footer->layer, text_layer_get_layer(footer->text_layer));
 
   return footer;
+}
+
+void chat_footer_set_disclaimer_hidden(bool hidden) {
+  if (persist_read_bool(KEY_DISCLAIMER_HIDDEN) != hidden) {
+    persist_write_bool(KEY_DISCLAIMER_HIDDEN, hidden);
+  }
 }
 
 void chat_footer_destroy(ChatFooter *footer) {

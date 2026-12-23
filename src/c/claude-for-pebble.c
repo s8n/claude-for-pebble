@@ -1,6 +1,7 @@
 #include <pebble.h>
 #include "claude_spark.h"
 #include "chat_window.h"
+#include "chat_footer.h"
 #include "setup_window.h"
 #include "welcome_window.h"
 
@@ -13,6 +14,11 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
   // Check for READY_STATUS message
   Tuple *ready_status_tuple = dict_find(iterator, MESSAGE_KEY_READY_STATUS);
   if (ready_status_tuple) {
+    Tuple *hide_disclaimer_tuple = dict_find(iterator, MESSAGE_KEY_HIDE_DISCLAIMER);
+    if (hide_disclaimer_tuple) {
+      chat_footer_set_disclaimer_hidden(hide_disclaimer_tuple->value->int32 == 1);
+    }
+
     int status = ready_status_tuple->value->int32;
     APP_LOG(APP_LOG_LEVEL_DEBUG, "Received READY_STATUS: %d", status);
 

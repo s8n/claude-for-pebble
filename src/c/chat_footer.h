@@ -20,6 +20,13 @@ typedef struct ChatFooter ChatFooter;
 ChatFooter* chat_footer_create(int width);
 
 /**
+ * Choose whether to leave out the disclaimer. This is remembered, and applies to
+ * footers created from then on.
+ * @param hidden true to show only the icon
+ */
+void chat_footer_set_disclaimer_hidden(bool hidden);
+
+/**
  * Destroy a chat footer and free its resources.
  * @param footer The footer to destroy
  */

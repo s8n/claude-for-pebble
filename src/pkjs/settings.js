@@ -1,7 +1,8 @@
 // Settings, stored in localStorage. An empty value means "use the default", so
 // that people who never changed a setting get new defaults with app updates.
 
-var KEYS = ['api_key', 'base_url', 'model', 'system_message', 'web_search_enabled', 'show_activity', 'mcp_servers'];
+var KEYS = ['api_key', 'base_url', 'model', 'system_message', 'web_search_enabled', 'show_activity', 'hide_disclaimer',
+  'mcp_servers'];
 
 var DEFAULTS = {
   base_url: 'https://api.anthropic.com/v1/messages',
@@ -64,6 +65,7 @@ function load() {
     systemMessage: saved.system_message || DEFAULTS.system_message,
     webSearch: saved.web_search_enabled === 'true',
     showActivity: saved.show_activity === 'true',
+    hideDisclaimer: saved.hide_disclaimer === 'true',
     mcpServers: parseServers(saved.mcp_servers)
   };
 }

@@ -337,7 +337,7 @@ test('moves old saved defaults to the new ones, once, and keeps choices', () => 
   const app = startApp({ api_key: 'k', model: 'claude-haiku-4-5', base_url: 'https://proxy.example' });
   app.listeners.ready();
   assert.deepEqual(app.stored, { api_key: 'k', base_url: 'https://proxy.example', settings_version: '2' });
-  assert.deepEqual(plain(app.lastSent()), { READY_STATUS: 1 });
+  assert.deepEqual(plain(app.lastSent()), { READY_STATUS: 1, HIDE_DISCLAIMER: 0 });
   app.stored.model = 'claude-haiku-4-5';
   app.listeners.ready();
   assert.equal(app.stored.model, 'claude-haiku-4-5');
@@ -495,4 +495,12 @@ test('offers to retry only when that may help', () => {
   assert.ok(!canRetry((r) => r.respond(401, '{}')));
   assert.ok(!canRetry((r) => r.respond(400, '{}')));
   assert.ok(!canRetry((r) => r.respond(200, { stop_reason: 'refusal', content: [] })));
+});
+
+test('tells the watch whether to hide the disclaimer', () => {
+  const app = startApp(KEY);
+  app.listeners.ready();
+  assert.deepEqual(plain(app.lastSent()), { READY_STATUS: 1, HIDE_DISCLAIMER: 0 });
+  app.listeners.webviewclosed({ response: JSON.stringify({ ...KEY, hide_disclaimer: 'true' }) });
+  assert.deepEqual(plain(app.lastSent()), { READY_STATUS: 1, HIDE_DISCLAIMER: 1 });
 });

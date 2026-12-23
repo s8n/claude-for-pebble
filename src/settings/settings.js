@@ -286,6 +286,7 @@
     instructions.value = saved.system_message || defaults.system_message;
     $('web-search').checked = saved.web_search_enabled === 'true';
     $('show-activity').checked = saved.show_activity === 'true';
+    $('hide-disclaimer').checked = saved.hide_disclaimer === 'true';
     baseUrl.value = saved.base_url;
     baseUrl.placeholder = defaults.base_url;
     updateModelField();
@@ -343,6 +344,7 @@
       system_message: orDefault(instructions.value.trim(), defaults.system_message),
       web_search_enabled: String($('web-search').checked),
       show_activity: String($('show-activity').checked),
+      hide_disclaimer: String($('hide-disclaimer').checked),
       mcp_servers: servers.length ? JSON.stringify(servers) : ''
     });
   }
@@ -380,7 +382,7 @@
   onConfirmedClick($('reset'), 'Tap again to erase everything', function () {
     close({
       api_key: '', base_url: '', model: '', system_message: '', web_search_enabled: '', show_activity: '',
-      mcp_servers: ''
+      hide_disclaimer: '', mcp_servers: ''
     });
   });
 
