@@ -241,6 +241,7 @@ function retryDelay(xhr, attempt, hasServers) {
 //   text      the answer, or a description of the problem
 //   messages  the conversation to continue from, or null if this question should
 //             be forgotten. Without an answer it can end with the question.
+//   canRetry  without an answer: whether asking the same again may help
 //   mayHaveActed  without an answer: whether tools may have changed something
 //   activity  lines describing what Claude did, if settings.showActivity is on
 // Until then, onActivity is called with such lines whenever they change.
@@ -283,7 +284,7 @@ function ask(settings, conversation, onActivity, callback) {
   }
 
   // isUnsure: the request may have been carried out without us hearing about it
-  function fail(text, isUnsure) {
+  function fail(text, isUnsure, isPermanent) {
     // A stream that broke off still tells which tools ran
     var kept = contentToRemember(content.concat(reader ? reader.response.content : []));
     var hasActed = hasToolResult(kept);
@@ -291,6 +292,7 @@ function ask(settings, conversation, onActivity, callback) {
       ok: false,
       text: text,
       messages: hasActed ? conversation.concat({ role: 'assistant', content: kept }) : conversation,
+      canRetry: !isPermanent,
       mayHaveActed: hasActed || (isUnsure && hasTools)
     });
   }
@@ -299,7 +301,7 @@ function ask(settings, conversation, onActivity, callback) {
   // questions that follow. What tools did before that is still worth knowing.
   function reject(text) {
     var hasActed = hasToolResult(content);
-    finish({ ok: false, text: text, messages: hasActed ? conversation : null, mayHaveActed: hasActed });
+    finish({ ok: false, text: text, messages: hasActed ? conversation : null, canRetry: false, mayHaveActed: hasActed });
   }
 
   function handleResponse(response) {
@@ -316,7 +318,7 @@ function ask(settings, conversation, onActivity, callback) {
 
     if (response.stop_reason === 'pause_turn') {
       if (resumes >= MAX_RESUMES) {
-        fail('That took too many steps. Ask Claude to carry on.');
+        fail('That took too many steps to finish.');
         return;
       }
       resumes++;
@@ -386,7 +388,8 @@ function ask(settings, conversation, onActivity, callback) {
     if (xhr.status === 400 || xhr.status === 413) {
       reject(problem);
     } else {
-      fail(problem, xhr.status >= 500);
+      // The others are about settings, such as a wrong API key
+      fail(problem, xhr.status >= 500, xhr.status < 500 && xhr.status !== 429);
     }
   }
 

@@ -2,10 +2,12 @@
 #include "message_bubble.h"
 #include "chat_footer.h"
 #include "claude_spark.h"
+#include "last_chat.h"
 
 #define MAX_MESSAGES 10
 #define SCROLL_OFFSET 60
 #define ROUND_FOOTER_MIN_Y 30
+#define RETRY_HINT "Select: try again\nHold: new question"
 
 // Give up on a reply after this long. Must be longer than TOTAL_TIMEOUT_MS in
 // src/pkjs/claude.js, so that the phone normally reports its own timeouts first.
@@ -32,14 +34,17 @@ static Message s_messages[MAX_MESSAGES];
 static int s_message_count = 0;
 
 // Current UI state (bubble instances)
-static MessageBubble *s_bubbles[MAX_MESSAGES * 2];
+static MessageBubble *s_bubbles[MAX_MESSAGES * 2 + 1];
 static int s_bubble_count = 0;
 
 static int s_content_width = 0;
+static int s_last_message_y = 0;
 
 // Chat state
 static bool s_waiting_for_response = false;
 static bool s_is_new_chat = true;
+static bool s_can_retry = false;  // The last message is an error, and asking again may help
+static bool s_continue_last_chat = false;
 static uint32_t s_request_id = 0;
 static AppTimer *s_reply_timer;
 static bool s_is_following = false;  // Keep what Claude is doing in view
@@ -53,7 +58,9 @@ static void click_config_provider(void *context);
 static int scroll_step(void);
 static void start_dictation(void);
 static void send_chat_request(const char *question);
-static void finish_request(const char *text);
+static void finish_request(const char *text, bool can_retry);
+static void show_last_chat(void);
+static void scroll_to_last_message(bool animated);
 static void shift_messages(void);
 static void add_assistant_message(const char *text);
 static void scroll_to_bottom(void);
@@ -75,8 +82,13 @@ static void window_load(Window *window) {
   s_content_width = bounds.size.w;
   int status_bar_height = STATUS_BAR_LAYER_HEIGHT;
 
-  // Each time the window opens, a new conversation starts
+  // Unless continued, a new conversation starts each time the window opens
   s_is_new_chat = true;
+  s_can_retry = false;
+  if (s_continue_last_chat) {
+    s_continue_last_chat = false;
+    show_last_chat();
+  }
 
   // Create scroll layer (below status bar)
   s_scroll_layer = scroll_layer_create(GRect(0, status_bar_height, s_content_width, bounds.size.h - status_bar_height));
@@ -102,8 +114,12 @@ static void window_load(Window *window) {
   // Build the UI from message data
   rebuild_scroll_content();
 
-  // Start dictation session automatically when window loads
-  start_dictation();
+  if (s_message_count > 0) {
+    scroll_to_last_message(false);
+  } else {
+    // Start dictation session automatically when window loads
+    start_dictation();
+  }
 }
 
 // Returns the height it takes up
@@ -146,10 +162,14 @@ static void rebuild_scroll_content(void) {
 
   for (int i = 0; i < s_message_count; i++) {
     const Message *message = &s_messages[i];
+    s_last_message_y = y_offset;
     y_offset += add_bubble(message->text, message->is_user ? MessageStyleUser : MessageStyleClaude, y_offset);
     if (message->activity[0]) {
-      y_offset += add_bubble(message->activity, MessageStyleActivity, y_offset);
+      y_offset += add_bubble(message->activity, MessageStyleDetail, y_offset);
     }
+  }
+  if (s_can_retry) {
+    y_offset += add_bubble(RETRY_HINT, MessageStyleDetail, y_offset);
   }
 
   // Add footer at the end
@@ -245,6 +265,18 @@ static void set_activity(const char *text) {
   }
 }
 
+static void scroll_to_last_message(bool animated) {
+#if defined(PBL_ROUND)
+  // To the page it starts on
+  int offset = s_last_message_y - s_last_message_y % scroll_step();
+#else
+  int max_offset = layer_get_bounds(s_content_layer).size.h
+    - layer_get_bounds(scroll_layer_get_layer(s_scroll_layer)).size.h;
+  int offset = s_last_message_y < max_offset ? s_last_message_y : max_offset;
+#endif
+  scroll_layer_set_content_offset(s_scroll_layer, GPoint(0, offset > 0 ? -offset : 0), animated);
+}
+
 static void scroll_to_bottom(void) {
   GRect content_bounds = layer_get_bounds(s_content_layer);
   GRect scroll_bounds = layer_get_bounds(scroll_layer_get_layer(s_scroll_layer));
@@ -259,7 +291,7 @@ static void scroll_to_bottom(void) {
 
 static void reply_timeout_handler(void *context) {
   s_reply_timer = NULL;
-  finish_request("No reply from your phone. Please try again.");
+  finish_request("No reply from your phone.", true);
 }
 
 static void send_chat_request(const char *question) {
@@ -271,6 +303,12 @@ static void send_chat_request(const char *question) {
 
   s_waiting_for_response = true;
   chat_window_set_footer_animating(true);
+
+  // In case the app is closed while waiting
+  last_chat_save(question, "Closed before Claude answered.", (LastChatState) {
+    .can_retry = true,
+    .is_new_chat = s_is_new_chat,
+  });
   s_reply_timer = app_timer_register(REPLY_TIMEOUT_MS, reply_timeout_handler, NULL);
 
   DictionaryIterator *iter;
@@ -290,7 +328,7 @@ static void send_chat_request(const char *question) {
 }
 
 // Stop waiting and show the reply, or what went wrong
-static void finish_request(const char *text) {
+static void finish_request(const char *text, bool can_retry) {
   if (!s_waiting_for_response) {
     return;
   }
@@ -302,7 +340,56 @@ static void finish_request(const char *text) {
   }
 
   chat_window_set_footer_animating(false);
+
+  // While waiting, the question is the last message
+  last_chat_save(s_messages[s_message_count - 1].text, text, (LastChatState) {
+    .can_retry = can_retry,
+    .is_new_chat = s_is_new_chat,
+  });
+
+  s_can_retry = can_retry;
   add_assistant_message(text);
+  if (s_is_following) {
+    scroll_to_last_message(true);
+  }
+
+  if (!quiet_time_is_active()) {
+    vibes_short_pulse();
+  }
+}
+
+// Ask the last question again, in place of the error it got
+static void retry(void) {
+  if (s_waiting_for_response || s_dictation_session) {
+    return;
+  }
+
+  s_can_retry = false;
+  s_is_following = true;
+  s_message_count--;
+  Message *question = &s_messages[s_message_count - 1];
+  question->activity[0] = '\0';
+  rebuild_scroll_content();
+  scroll_to_bottom();
+  send_chat_request(question->text);
+}
+
+// Fill in the last question and its reply, if they were saved
+static void show_last_chat(void) {
+  LastChatState state;
+  Message *question = &s_messages[0];
+  Message *reply = &s_messages[1];
+  if (!last_chat_load(question->text, CHAT_QUESTION_BUFFER_SIZE, reply->text, sizeof(reply->text), &state)) {
+    return;
+  }
+
+  question->is_user = true;
+  question->activity[0] = '\0';
+  reply->is_user = false;
+  reply->activity[0] = '\0';
+  s_message_count = 2;
+  s_can_retry = state.can_retry;
+  s_is_new_chat = state.is_new_chat;
 }
 
 static void start_dictation(void) {
@@ -319,6 +406,7 @@ static void start_dictation(void) {
 static void dictation_session_callback(DictationSession *session, DictationSessionStatus status, char *transcription, void *context) {
   if (status == DictationSessionStatusSuccess && transcription) {
     // Add the transcription as a user message
+    s_can_retry = false;
     add_user_message(transcription);
     s_is_following = true;
     scroll_to_bottom();
@@ -359,7 +447,15 @@ static void down_click_handler(ClickRecognizerRef recognizer, void *context) {
 }
 
 static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
-  // Does nothing while waiting for a reply
+  // Both do nothing while waiting for a reply
+  if (s_can_retry) {
+    retry();
+  } else {
+    start_dictation();
+  }
+}
+
+static void select_long_click_handler(ClickRecognizerRef recognizer, void *context) {
   start_dictation();
 }
 
@@ -391,6 +487,7 @@ static void click_config_provider(void *context) {
   window_single_repeating_click_subscribe(BUTTON_ID_UP, 100, up_click_handler);
   window_single_repeating_click_subscribe(BUTTON_ID_DOWN, 100, down_click_handler);
   window_single_click_subscribe(BUTTON_ID_SELECT, select_click_handler);
+  window_long_click_subscribe(BUTTON_ID_SELECT, 0, select_long_click_handler, NULL);
 }
 
 static void window_unload(Window *window) {
@@ -462,11 +559,14 @@ void chat_window_handle_inbox(DictionaryIterator *iterator) {
     return;
   }
 
+  // The phone knows this conversation, even if its confirmation got lost
+  s_is_new_chat = false;
+
   if (activity_tuple) {
     set_activity(activity_tuple->value->cstring);
   }
   if (text_tuple) {
-    finish_request(text_tuple->value->cstring);
+    finish_request(text_tuple->value->cstring, dict_find(iterator, MESSAGE_KEY_CAN_RETRY) != NULL);
   } else {
     rebuild_scroll_content();
     if (s_is_following) {
@@ -480,11 +580,12 @@ void chat_window_handle_sent(void) {
   // question has to announce it again, or it would join the previous one.
   if (s_waiting_for_response) {
     s_is_new_chat = false;
+    last_chat_save_state((LastChatState) { .can_retry = true, .is_new_chat = false });
   }
 }
 
 void chat_window_handle_send_failed(void) {
-  finish_request("Couldn't reach your phone. Please try again.");
+  finish_request("Couldn't reach your phone.", true);
 }
 
 Window* chat_window_create(void) {
@@ -496,6 +597,10 @@ Window* chat_window_create(void) {
   });
 
   return s_window;
+}
+
+void chat_window_continue_last_chat(void) {
+  s_continue_last_chat = true;
 }
 
 void chat_window_destroy(Window *window) {

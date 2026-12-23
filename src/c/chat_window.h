@@ -24,6 +24,12 @@
 Window* chat_window_create(void);
 
 /**
+ * Choose what the window shows when it is pushed: a new conversation, starting
+ * with dictation, or the end of the last one. Applies once.
+ */
+void chat_window_continue_last_chat(void);
+
+/**
  * Destroy the chat window and free its resources.
  * @param window The window to destroy
  */

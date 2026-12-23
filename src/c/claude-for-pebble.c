@@ -67,10 +67,14 @@ static void outbox_sent_callback(DictionaryIterator *iterator, void *context) {
 }
 
 // Function called by welcome window to transition to chat
-void show_chat_window_from_welcome(void) {
+void show_chat_window_from_welcome(bool continue_last_chat) {
   // Create chat window if needed
   if (!s_chat_window) {
     s_chat_window = chat_window_create();
+  }
+
+  if (continue_last_chat) {
+    chat_window_continue_last_chat();
   }
 
   // Push chat window
@@ -89,7 +93,7 @@ static void prv_init(void) {
 
   // The phone keeps the conversation, so each message carries one question or one reply
   app_message_open(
-    dict_calc_buffer_size(3, CHAT_REPLY_BUFFER_SIZE, CHAT_ACTIVITY_BUFFER_SIZE, sizeof(uint32_t)),
+    dict_calc_buffer_size(4, CHAT_REPLY_BUFFER_SIZE, CHAT_ACTIVITY_BUFFER_SIZE, sizeof(uint32_t), sizeof(int32_t)),
     dict_calc_buffer_size(3, CHAT_QUESTION_BUFFER_SIZE, sizeof(uint32_t), sizeof(uint8_t))
   );
 

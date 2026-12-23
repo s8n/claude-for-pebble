@@ -6,6 +6,8 @@ Chat with Claude AI directly from your Pebble smartwatch. This app is unaffiliat
 
 - **Voice Input.** Use Pebble's built-in voice dictation to send messages to Claude
 - **Conversation History.** Maintains context throughout your conversation with scrollable message history
+- **Continue Later.** Pick up your last chat for 30 minutes after closing the app
+- **Easy Retry.** Ask again with one press when something goes wrong
 - **Animated Claude Spark.** Features the iconic Claude spark animation while waiting for responses
 - **Web Search.** Optionally let Claude look up current information
 - **MCP Servers.** Connect remote MCP servers to give Claude more tools

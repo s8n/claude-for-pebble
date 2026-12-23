@@ -1,4 +1,5 @@
 var claude = require('./claude');
+var conversation = require('./conversation');
 var settings = require('./settings');
 var settingsPage = require('./settings_page.json');
 
@@ -9,18 +10,8 @@ var MAX_REPLY_BYTES = 1023;
 // Longest description of what Claude is doing: CHAT_ACTIVITY_BUFFER_SIZE, likewise
 var MAX_ACTIVITY_BYTES = 255;
 
-// Messages to remember, in question and answer pairs
-var MAX_HISTORY = 20;
-
-// Tool results can be long, so older pairs are also forgotten beyond this size
-var MAX_HISTORY_CHARACTERS = 200000;
-
 var SEND_ATTEMPTS = 3;
 
-// The current conversation. It always starts with the user and alternates, and
-// ends with a question only if that got no answer.
-var history = [];
-var failureNote = '';
 var cancelRequest = null;
 
 // Progress is sent one message at a time, skipping what is outdated by then
@@ -64,13 +55,16 @@ function sendToWatch(message, attempts) {
   });
 }
 
-function sendReply(requestId, text, activity) {
+function sendReply(requestId, text, canRetry, activity) {
   var message = {
     'REQUEST_ID': requestId,
     'RESPONSE_TEXT': truncate(text, MAX_REPLY_BYTES)
   };
   if (activity && activity.length > 0) {
     message.ACTIVITY = joinActivity(activity);
+  }
+  if (canRetry) {
+    message.CAN_RETRY = 1;
   }
   nextActivity = null;
   sendToWatch(message, SEND_ATTEMPTS);
@@ -107,36 +101,6 @@ function sendReadyStatus() {
   sendToWatch({ 'READY_STATUS': settings.load().apiKey ? 1 : 0 }, SEND_ATTEMPTS);
 }
 
-// Forget the oldest questions, each along with its answer
-function trimHistory(messages) {
-  var trimmed = messages;
-  while (trimmed.length > 2 &&
-         (trimmed.length > MAX_HISTORY || JSON.stringify(trimmed).length > MAX_HISTORY_CHARACTERS)) {
-    trimmed = trimmed.slice(2);
-  }
-  return trimmed;
-}
-
-// Add a question to the conversation. If the last one failed, say so, as Claude
-// can't tell that from the messages alone.
-function addQuestion(messages, question) {
-  if (failureNote) {
-    question = failureNote + '\n\n' + question;
-  }
-
-  // Without an answer in between, both questions go in one message
-  var last = messages[messages.length - 1];
-  if (last && last.role === 'user') {
-    return messages.slice(0, -1).concat({ role: 'user', content: last.content + '\n\n' + question });
-  }
-  return messages.concat({ role: 'user', content: question });
-}
-
-function describeFailure(result) {
-  return '[App note: the question above got no answer. The user saw "' + result.text + '"' +
-    (result.mayHaveActed ? ' Tools may already have made changes for it, so check before repeating any.' : '') + ']';
-}
-
 function handleQuestion(question, requestId, isNewChat) {
   var current = settings.load();
 
@@ -145,23 +109,19 @@ function handleQuestion(question, requestId, isNewChat) {
     cancelRequest = null;
   }
   if (isNewChat) {
-    history = [];
-    failureNote = '';
+    conversation.clear();
   }
   if (!current.apiKey) {
     sendReply(requestId, 'No API key configured. Please add one in settings.');
     return;
   }
 
-  cancelRequest = claude.ask(current, addQuestion(history, question), function (lines) {
+  cancelRequest = claude.ask(current, conversation.ask(question), function (lines) {
     sendActivity(requestId, lines);
   }, function (result) {
     cancelRequest = null;
-    if (result.messages) {
-      history = trimHistory(result.messages);
-      failureNote = result.ok ? '' : describeFailure(result);
-    }
-    sendReply(requestId, result.text, current.showActivity ? result.activity : null);
+    conversation.finish(result);
+    sendReply(requestId, result.text, result.canRetry, current.showActivity ? result.activity : null);
   });
 }
 
@@ -193,6 +153,7 @@ function parseSettings(response) {
 
 Pebble.addEventListener('ready', function () {
   settings.migrate();
+  conversation.restore();
   sendReadyStatus();
 });
 
@@ -213,5 +174,9 @@ Pebble.addEventListener('webviewclosed', function (e) {
     return;
   }
   settings.save(values);
+  if (!values.api_key) {
+    // Also what "Erase all settings" does
+    conversation.clear();
+  }
   sendReadyStatus();
 });

@@ -55,7 +55,7 @@ resources/       - Images and vector animations
 ## Architecture
 
 1. **Windows**: `claude-for-pebble.c` shows the welcome window, or goes straight to the chat window on quick launch. The setup window covers them while there is no API key.
-2. **Conversation**: The chat window dictates a question and sends it to the phone as `REQUEST_CHAT` with a `REQUEST_ID`, and `NEW_CHAT` for the first question. The phone keeps the history and answers with one `RESPONSE_TEXT` that echoes the `REQUEST_ID`. The watch ignores replies it no longer expects. The history includes tool calls and their results but no thinking. After a failed question, the next one carries a note about it. With "Show activity" on, the response is streamed and `ACTIVITY` messages say what Claude is doing.
+2. **Conversation**: The chat window dictates a question and sends it to the phone as `REQUEST_CHAT` with a `REQUEST_ID`, and `NEW_CHAT` for the first question. The phone keeps the history and answers with one `RESPONSE_TEXT` that echoes the `REQUEST_ID`. The watch ignores replies it no longer expects. The phone saves the history, and the watch the last question and reply (`last_chat.c`), so that a chat can be continued within 30 minutes. The history includes tool calls and their results but no thinking. After a failed question, the next one carries a note about it. With "Show activity" on, the response is streamed and `ACTIVITY` messages say what Claude is doing.
 3. **Claude API**: `src/pkjs/claude.js` calls the Messages API with XMLHttpRequest. `fetch()` doesn't exist in PebbleKit JS on iOS.
 4. **Settings**: Stored in the phone's localStorage. An empty value means the default. Never log settings or conversations, as they contain API keys and private text.
 

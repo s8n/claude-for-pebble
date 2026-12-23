@@ -1,9 +1,9 @@
 #include "chat_footer.h"
 #include "claude_spark.h"
+#include "text_size.h"
 
 #define SPARK_SIZE 25
 #define PADDING 10
-#define TEXT_FONT FONT_KEY_GOTHIC_14
 
 struct ChatFooter {
   Layer *layer;
@@ -22,7 +22,7 @@ ChatFooter* chat_footer_create(int width) {
   int text_x = PADDING + SPARK_SIZE + PADDING;
   int text_width = width - text_x - PADDING;
 
-  GFont font = fonts_get_system_font(TEXT_FONT);
+  GFont font = text_size_get_footer_font();
   GSize text_size = graphics_text_layout_get_content_size(
     CHAT_FOOTER_DISCLAIMER_TEXT,
     font,
@@ -60,7 +60,7 @@ ChatFooter* chat_footer_create(int width) {
   int text_y = (content_height - text_size.h) / 2;
   footer->text_layer = text_layer_create(GRect(text_x, text_y, text_width, text_size.h));
   text_layer_set_text(footer->text_layer, CHAT_FOOTER_DISCLAIMER_TEXT);
-  text_layer_set_font(footer->text_layer, fonts_get_system_font(TEXT_FONT));
+  text_layer_set_font(footer->text_layer, font);
   text_layer_set_text_alignment(footer->text_layer, GTextAlignmentLeft);
   text_layer_set_text_color(footer->text_layer, GColorDarkGray);
   text_layer_set_background_color(footer->text_layer, GColorClear);

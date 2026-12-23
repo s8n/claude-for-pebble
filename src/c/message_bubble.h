@@ -6,13 +6,13 @@
  *
  * Displays a single message in the chat with appropriate styling.
  * User messages have grey background, Claude messages have white/clear background.
- * What Claude did to get to an answer is shown in small print.
+ * What Claude did to get to an answer and hints are shown in small print.
  */
 
 typedef enum {
   MessageStyleUser,
   MessageStyleClaude,
-  MessageStyleActivity,
+  MessageStyleDetail,
 } MessageStyle;
 
 typedef struct MessageBubble MessageBubble;

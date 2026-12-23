@@ -1,7 +1,7 @@
 {
   "name": "inference",
   "author": "Ilia Breitburg + ave",
-  "version": "1.16.1",
+  "version": "1.17.0",
   "keywords": [
     "pebble-app"
   ],
@@ -34,6 +34,7 @@
       "NEW_CHAT",
       "RESPONSE_TEXT",
       "ACTIVITY",
+      "CAN_RETRY",
       "READY_STATUS"
     ],
     "resources": {
@@ -58,6 +59,11 @@
           "type": "png",
           "name": "ACTION_ICON_DICTATION",
           "file": "action_bar_icons/dictation.png"
+        },
+        {
+          "type": "png",
+          "name": "ACTION_ICON_CONTINUE",
+          "file": "action_bar_icons/continue.png"
         }
       ]
     }

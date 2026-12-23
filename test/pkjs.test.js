@@ -445,3 +445,54 @@ test('does not stream or send activity unless asked to', () => {
   request.respond(200, reply('', { content: TOOL_TURN }));
   assert.equal('ACTIVITY' in app.lastSent(), false);
 });
+
+// The app after it was closed and opened again
+const reopen = (app) => {
+  const next = startApp(app.stored);
+  next.listeners.ready();
+  return next;
+};
+
+test('continues a conversation after the app was closed', () => {
+  const app = startApp({ ...KEY, ...TODONT });
+  app.ask('Tick off fries', true).respond(200, reply('', { content: TOOL_TURN }));
+  assert.deepEqual(plain(reopen(app).ask('Did you?').body.messages), [
+    { role: 'user', content: 'Tick off fries' },
+    { role: 'assistant', content: TOOL_TURN.slice(2) },
+    { role: 'user', content: 'Did you?' },
+  ]);
+  assert.equal(reopen(app).ask('New', true).body.messages.length, 1);
+});
+
+test('tells Claude when the app was closed before the answer', () => {
+  const app = startApp({ ...KEY, ...TODONT });
+  app.ask('Add milk', true);
+  const { messages } = reopen(app).ask('Add milk').body;
+  assert.equal(messages.length, 1);
+  assert.match(messages[0].content, /^Add milk\n\n\[App note: .*interrupted.*may already have made changes.*\]\n\nAdd milk$/);
+});
+
+test('deletes conversations that are old, unreadable or erased', () => {
+  const app = startApp(KEY);
+  app.ask('One', true).respond(200, reply('1'));
+  const saved = JSON.parse(app.stored.conversation);
+  for (const conversation of [JSON.stringify({ ...saved, time: Date.now() - 61 * 60 * 1000 }), '{oops']) {
+    const next = reopen({ stored: { ...app.stored, conversation } });
+    assert.equal(next.stored.conversation, undefined);
+    assert.equal(next.ask('Two').body.messages.length, 1);
+  }
+  app.listeners.webviewclosed({ response: JSON.stringify({ api_key: '' }) });
+  assert.equal(app.stored.conversation, undefined);
+});
+
+test('offers to retry only when that may help', () => {
+  const app = startApp(KEY);
+  const canRetry = (respond) => { respond(app.ask('Hi', true)); return app.lastSent().CAN_RETRY === 1; };
+  assert.ok(canRetry((r) => r.onerror()));
+  assert.ok(canRetry((r) => r.respond(500, '{}')));
+  assert.ok(canRetry((r) => r.respond(429, '{}', { 'x-should-retry': 'false' })));
+  assert.ok(!canRetry((r) => r.respond(200, reply('Hello'))));
+  assert.ok(!canRetry((r) => r.respond(401, '{}')));
+  assert.ok(!canRetry((r) => r.respond(400, '{}')));
+  assert.ok(!canRetry((r) => r.respond(200, { stop_reason: 'refusal', content: [] })));
+});
