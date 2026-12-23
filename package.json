@@ -11,7 +11,7 @@
   },
   "dependencies": {},
   "pebble": {
-    "displayName": "Claude",
+    "displayName": "Claude Dev",
     "uuid": "155b15b1-c7f7-4c2b-aa3d-1c9132370b9a",
     "sdkVersion": "3",
     "enableMultiJS": true,
