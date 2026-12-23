@@ -103,11 +103,56 @@ function joinText(blocks) {
 function extractText(content) {
   var start = 0;
   content.forEach(function (block, i) {
-    if (block.type !== 'text' && block.type !== 'thinking' && block.type !== 'redacted_thinking') {
+    if (block.type !== 'text' && !isThinking(block)) {
       start = i + 1;
     }
   });
   return joinText(content.slice(start)) || joinText(content);
+}
+
+function isThinking(block) {
+  return block.type === 'thinking' || block.type === 'redacted_thinking';
+}
+
+// What to remember of an answer. Tool calls and their results have to stay, or
+// Claude later believes it never made them. Thinking is left out: the API ties it
+// to the exact conversation, which changes when old messages or settings do.
+function contentToRemember(content, text) {
+  var called = {};
+  var answered = {};
+  content.forEach(function (block) {
+    if (block.tool_use_id) {
+      answered[block.tool_use_id] = true;
+    } else if (block.id) {
+      called[block.id] = true;
+    }
+  });
+
+  var hasTools = false;
+  var kept = content.filter(function (block) {
+    if (block.type === 'text') {
+      // The API returns empty text at times, but doesn't accept it
+      return !!(block.text && block.text.trim());
+    }
+    // A call that was cut off has no result, and can't be sent back without one
+    var isPaired = block.tool_use_id ? called[block.tool_use_id] : answered[block.id];
+    hasTools = hasTools || !!isPaired;
+    return !isThinking(block) && !!isPaired;
+  });
+  return hasTools ? kept : text;
+}
+
+// The conversation without tool calls, or null if it has none
+function withoutTools(messages) {
+  var changed = false;
+  var plain = messages.map(function (message) {
+    if (typeof message.content === 'string') {
+      return message;
+    }
+    changed = true;
+    return { role: message.role, content: extractText(message.content) };
+  });
+  return changed ? plain : null;
 }
 
 function describeError(status, responseText) {
@@ -131,9 +176,11 @@ function describeError(status, responseText) {
 }
 
 // Ask Claude for the next message. Calls back once, with either
-// { ok: true, text } or { ok: false, text } where text describes the problem.
+// { ok: true, text, messages } where messages is the conversation to continue from,
+// or { ok: false, text } where text describes the problem.
 // Returns a function that cancels the request; the callback is then never called.
-function ask(settings, messages, callback) {
+function ask(settings, conversation, callback) {
+  var messages = conversation;
   var deadline = Date.now() + TOTAL_TIMEOUT_MS;
   var content = [];
   var container = null;
@@ -146,7 +193,11 @@ function ask(settings, messages, callback) {
     if (!finished) {
       finished = true;
       clearTimeout(timer);
-      callback({ ok: ok, text: text });
+      callback(ok ? {
+        ok: true,
+        text: text,
+        messages: conversation.concat({ role: 'assistant', content: contentToRemember(content, text) })
+      } : { ok: false, text: text });
     }
   }
 
@@ -209,6 +260,15 @@ function ask(settings, messages, callback) {
       }
       if (xhr.status !== 200) {
         console.log('API error ' + xhr.status);
+
+        // Earlier tool calls can be refused once their server or tool is turned
+        // off in settings. Nothing has run yet, so carry on without them.
+        var plain = xhr.status === 400 && resumes === 0 && withoutTools(conversation);
+        if (plain) {
+          conversation = messages = plain;
+          send();
+          return;
+        }
         finish(false, describeError(xhr.status, xhr.responseText));
         return;
       }

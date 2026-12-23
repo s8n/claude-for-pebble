@@ -9,6 +9,9 @@ var MAX_REPLY_BYTES = 1023;
 // Messages to remember, in question and answer pairs
 var MAX_HISTORY = 20;
 
+// Tool results can be long, so older pairs are also forgotten beyond this size
+var MAX_HISTORY_CHARACTERS = 200000;
+
 var SEND_ATTEMPTS = 3;
 
 // The current conversation. Only answered questions are added, so it always
@@ -64,6 +67,14 @@ function sendReadyStatus() {
   sendToWatch({ 'READY_STATUS': settings.load().apiKey ? 1 : 0 }, SEND_ATTEMPTS);
 }
 
+function trimHistory(messages) {
+  var trimmed = messages.slice(-MAX_HISTORY);
+  while (trimmed.length > 2 && JSON.stringify(trimmed).length > MAX_HISTORY_CHARACTERS) {
+    trimmed = trimmed.slice(2);
+  }
+  return trimmed;
+}
+
 function handleQuestion(question, requestId, isNewChat) {
   var current = settings.load();
 
@@ -83,7 +94,7 @@ function handleQuestion(question, requestId, isNewChat) {
   cancelRequest = claude.ask(current, messages, function (result) {
     cancelRequest = null;
     if (result.ok) {
-      history = messages.concat({ role: 'assistant', content: result.text }).slice(-MAX_HISTORY);
+      history = trimHistory(result.messages);
     }
     sendReply(requestId, result.text);
   });

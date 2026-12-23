@@ -119,6 +119,67 @@ test('resumes paused turns and keeps the final answer', () => {
   assert.deepEqual(plain(app.ask('And tomorrow?').body.messages[1]), { role: 'assistant', content: 'Sunny, 20°.' });
 });
 
+const TOOL_TURN = [
+  { type: 'thinking', thinking: '', signature: 's' },
+  { type: 'text', text: '' },
+  { type: 'text', text: 'Let me tick that off.' },
+  { type: 'mcp_tool_use', id: 't1', name: 'complete_tasks', server_name: 'todont', input: { ids: ['1'] } },
+  { type: 'mcp_tool_result', tool_use_id: 't1', is_error: false, content: [{ type: 'text', text: 'ok' }] },
+  { type: 'text', text: 'Done.' },
+];
+const TODONT = { mcp_servers: JSON.stringify([{ type: 'url', url: 'https://a.example', name: 'todont' }]) };
+
+test('remembers tool calls and their results, without thinking or empty text', () => {
+  const app = startApp({ ...KEY, ...TODONT });
+  app.ask('Tick off fries', true).respond(200, reply('', { content: TOOL_TURN }));
+  assert.equal(app.lastSent().RESPONSE_TEXT, 'Done.');
+  assert.deepEqual(plain(app.ask('Did you?').body.messages), [
+    { role: 'user', content: 'Tick off fries' },
+    { role: 'assistant', content: TOOL_TURN.slice(2) },
+    { role: 'user', content: 'Did you?' },
+  ]);
+});
+
+test('remembers tool calls made before and after a pause as one message', () => {
+  const app = startApp({ ...KEY, ...TODONT });
+  app.ask('Tick off fries', true).respond(200, { stop_reason: 'pause_turn', content: TOOL_TURN.slice(0, 4) });
+  // Within the turn, everything goes back unchanged
+  assert.deepEqual(plain(app.requests.at(-1).body.messages[1].content), TOOL_TURN.slice(0, 4));
+  app.requests.at(-1).respond(200, { stop_reason: 'end_turn', content: TOOL_TURN.slice(4) });
+  const { messages } = app.ask('Did you?').body;
+  assert.equal(messages.length, 3);
+  assert.deepEqual(plain(messages[1].content), TOOL_TURN.slice(2));
+});
+
+test('forgets a tool call that was cut off before its result', () => {
+  const app = startApp({ ...KEY, ...TODONT });
+  const cutOff = { type: 'mcp_tool_use', id: 't2', name: 'x', server_name: 'todont', input: {} };
+  app.ask('One', true).respond(200, { stop_reason: 'max_tokens', content: [...TOOL_TURN, cutOff] });
+  assert.deepEqual(plain(app.ask('Two').body.messages[1].content), TOOL_TURN.slice(2));
+});
+
+test('continues without old tool calls when the API refuses them', () => {
+  const app = startApp({ ...KEY, ...TODONT });
+  app.ask('Tick off fries', true).respond(200, reply('', { content: TOOL_TURN }));
+  app.ask('Thanks').respond(400, { error: { message: 'unknown server' } });
+  const retry = app.requests.at(-1);
+  assert.equal(app.requests.length, 3);
+  assert.deepEqual(plain(retry.body.messages[1]), { role: 'assistant', content: 'Done.' });
+  retry.respond(400, { error: { message: 'still bad' } });
+  assert.equal(app.requests.length, 3);
+  assert.match(app.lastSent().RESPONSE_TEXT, /still bad/);
+});
+
+test('forgets the oldest questions when tool results get too long', () => {
+  const app = startApp({ ...KEY, ...TODONT });
+  const long = TOOL_TURN.map((b) => (b.tool_use_id ? { ...b, content: [{ type: 'text', text: 'x'.repeat(90000) }] } : b));
+  for (const question of ['One', 'Two', 'Three']) {
+    app.ask(question, question === 'One').respond(200, reply('', { content: long }));
+  }
+  const { messages } = app.ask('Four').body;
+  assert.deepEqual(plain(messages.filter((m) => m.role === 'user').map((m) => m.content)), ['Two', 'Three', 'Four']);
+});
+
 test('stops resuming a turn that never ends', () => {
   const app = startApp(KEY);
   app.ask('Hi', true);
