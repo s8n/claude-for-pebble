@@ -1,6 +1,9 @@
 // Claude Messages API client. This uses XMLHttpRequest because fetch() is not
 // available to PebbleKit JS on iOS.
 
+var createActivity = require('./activity').createActivity;
+var createReader = require('./stream').createReader;
+
 // Thinking counts towards this too, so it is far more than a reply needs. The
 // system prompt is what keeps replies short.
 var MAX_TOKENS = 4096;
@@ -92,8 +95,8 @@ function buildRequest(settings, messages, system) {
 
   if (settings.webSearch) {
     var search = { type: webSearchType(settings.model), name: 'web_search', max_uses: 5 };
-    if (search.type === 'web_search_20260318') {
-      // Leave out raw results that Claude has already filtered
+    if (search.type === 'web_search_20260318' && !settings.showActivity) {
+      // Leave out searches whose results Claude has already filtered
       search.response_inclusion = 'excluded';
     }
     tools.push(search);
@@ -114,6 +117,9 @@ function buildRequest(settings, messages, system) {
 
   if (tools.length > 0) {
     body.tools = tools;
+  }
+  if (settings.showActivity) {
+    body.stream = true;
   }
 
   return { headers: headers, body: body };
@@ -236,8 +242,10 @@ function retryDelay(xhr, attempt, hasServers) {
 //   messages  the conversation to continue from, or null if this question should
 //             be forgotten. Without an answer it can end with the question.
 //   mayHaveActed  without an answer: whether tools may have changed something
+//   activity  lines describing what Claude did, if settings.showActivity is on
+// Until then, onActivity is called with such lines whenever they change.
 // Returns a function that cancels the request; the callback is then never called.
-function ask(settings, conversation, callback) {
+function ask(settings, conversation, onActivity, callback) {
   var messages = conversation;
   // Kept for the whole turn, as the API may refuse to resume a turn if it changes
   var system = systemPrompt(settings);
@@ -250,11 +258,14 @@ function ask(settings, conversation, callback) {
   var finished = false;
   var xhr = null;
   var timer = null;
+  var reader = null;
+  var activity = createActivity();
 
   function finish(result) {
     if (!finished) {
       finished = true;
       clearTimeout(timer);
+      result.activity = activity.describe(true);
       callback(result);
     }
   }
@@ -273,7 +284,8 @@ function ask(settings, conversation, callback) {
 
   // isUnsure: the request may have been carried out without us hearing about it
   function fail(text, isUnsure) {
-    var kept = contentToRemember(content);
+    // A stream that broke off still tells which tools ran
+    var kept = contentToRemember(content.concat(reader ? reader.response.content : []));
     var hasActed = hasToolResult(kept);
     finish({
       ok: false,
@@ -291,6 +303,7 @@ function ask(settings, conversation, callback) {
   }
 
   function handleResponse(response) {
+    reader = null;
     content = content.concat(response.content || []);
     if (response.container && response.container.id) {
       container = response.container.id;
@@ -321,6 +334,32 @@ function ask(settings, conversation, callback) {
       return;
     }
     succeed(isCutOff ? text + '…' : text);
+  }
+
+  function readStream() {
+    if (finished || !reader || xhr.status !== 200) {
+      return;
+    }
+    try {
+      reader.read(xhr.responseText || '');
+    } catch (e) {
+      fail("Claude's reply couldn't be read.", true);
+    }
+  }
+
+  function handleStreamEnd() {
+    readStream();
+    if (finished) {
+      return;
+    }
+    var error = reader.error();
+    if (error) {
+      fail(error.type === 'overloaded_error' ? describeError(529) : 'Error: ' + (error.message || 'unknown'), true);
+    } else if (!reader.isComplete()) {
+      fail('The connection to Claude was lost.', true);
+    } else {
+      handleResponse(reader.response);
+    }
   }
 
   function handleError() {
@@ -376,12 +415,32 @@ function ask(settings, conversation, callback) {
       xhr.abort();
     }, hasTools ? remaining : Math.min(remaining, REQUEST_TIMEOUT_MS));
 
+    reader = null;
+    if (request.body.stream) {
+      reader = createReader(function (phase, block, elapsed) {
+        if (activity.onBlock(phase, block, elapsed)) {
+          onActivity(activity.describe(false));
+        }
+      });
+      // Not called on iOS, where the response is only read once complete
+      xhr.onreadystatechange = function () {
+        if (xhr.readyState === 3) {
+          readStream();
+        }
+      };
+    }
+
     xhr.onload = function () {
       if (finished) {
         return;
       }
       if (xhr.status !== 200) {
         handleError();
+        return;
+      }
+      // Services behind a custom URL may not stream
+      if (reader && !/^\s*\{/.test(xhr.responseText)) {
+        handleStreamEnd();
         return;
       }
 

@@ -89,7 +89,7 @@ static void prv_init(void) {
 
   // The phone keeps the conversation, so each message carries one question or one reply
   app_message_open(
-    dict_calc_buffer_size(2, CHAT_REPLY_BUFFER_SIZE, sizeof(uint32_t)),
+    dict_calc_buffer_size(3, CHAT_REPLY_BUFFER_SIZE, CHAT_ACTIVITY_BUFFER_SIZE, sizeof(uint32_t)),
     dict_calc_buffer_size(3, CHAT_QUESTION_BUFFER_SIZE, sizeof(uint32_t), sizeof(uint8_t))
   );
 

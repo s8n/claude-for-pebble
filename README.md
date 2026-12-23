@@ -9,6 +9,7 @@ Chat with Claude AI directly from your Pebble smartwatch. This app is unaffiliat
 - **Animated Claude Spark.** Features the iconic Claude spark animation while waiting for responses
 - **Web Search.** Optionally let Claude look up current information
 - **MCP Servers.** Connect remote MCP servers to give Claude more tools
+- **Activity.** Optionally see when Claude is thinking and which tools it calls
 - **Configurable.** Choose the model, instructions and API endpoint. Your API key is stored on your phone and sent only to the API
 
 ## Supported Watches

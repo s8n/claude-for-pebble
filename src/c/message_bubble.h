@@ -6,18 +6,25 @@
  *
  * Displays a single message in the chat with appropriate styling.
  * User messages have grey background, Claude messages have white/clear background.
+ * What Claude did to get to an answer is shown in small print.
  */
+
+typedef enum {
+  MessageStyleUser,
+  MessageStyleClaude,
+  MessageStyleActivity,
+} MessageStyle;
 
 typedef struct MessageBubble MessageBubble;
 
 /**
  * Create a new message bubble.
  * @param text The message text to display
- * @param is_user true if this is a user message (grey background), false for Claude (white)
+ * @param style How to show the message
  * @param max_width Maximum width for the bubble (for text wrapping)
  * @return Pointer to the created message bubble
  */
-MessageBubble* message_bubble_create(const char *text, bool is_user, int max_width);
+MessageBubble* message_bubble_create(const char *text, MessageStyle style, int max_width);
 
 /**
  * Destroy a message bubble and free its resources.

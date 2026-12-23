@@ -105,6 +105,7 @@ button {
 .reveal { position: absolute; top: 0; right: 0; padding: 0 12px; color: var(--accent); font-size: 14px; }
 
 .switch-row { display: flex; gap: 16px; align-items: center; justify-content: space-between; margin: 0; }
+.switch-row + .switch-row { margin-top: 16px; }
 .switch-title, .switch-row .hint { display: block; margin-top: 0; }
 
 .switch {

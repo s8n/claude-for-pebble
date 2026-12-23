@@ -14,6 +14,9 @@
 #define CHAT_QUESTION_BUFFER_SIZE 512
 #define CHAT_REPLY_BUFFER_SIZE 1024
 
+// Likewise for what Claude is doing, which must match MAX_ACTIVITY_BYTES
+#define CHAT_ACTIVITY_BUFFER_SIZE 256
+
 /**
  * Create the chat window.
  * @return Pointer to the created window

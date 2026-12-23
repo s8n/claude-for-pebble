@@ -14,6 +14,7 @@
 // Message data structure
 typedef struct {
   char text[CHAT_REPLY_BUFFER_SIZE];
+  char activity[CHAT_ACTIVITY_BUFFER_SIZE];  // What Claude did about a user message
   bool is_user;
 } Message;
 
@@ -31,7 +32,7 @@ static Message s_messages[MAX_MESSAGES];
 static int s_message_count = 0;
 
 // Current UI state (bubble instances)
-static MessageBubble *s_bubbles[MAX_MESSAGES];
+static MessageBubble *s_bubbles[MAX_MESSAGES * 2];
 static int s_bubble_count = 0;
 
 static int s_content_width = 0;
@@ -41,6 +42,7 @@ static bool s_waiting_for_response = false;
 static bool s_is_new_chat = true;
 static uint32_t s_request_id = 0;
 static AppTimer *s_reply_timer;
+static bool s_is_following = false;  // Keep what Claude is doing in view
 
 // Forward declarations
 static void rebuild_scroll_content(void);
@@ -104,6 +106,21 @@ static void window_load(Window *window) {
   start_dictation();
 }
 
+// Returns the height it takes up
+static int add_bubble(const char *text, MessageStyle style, int y) {
+  MessageBubble *bubble = message_bubble_create(text, style, s_content_width);
+  if (!bubble) {
+    return 0;
+  }
+  s_bubbles[s_bubble_count++] = bubble;
+
+  // Position bubble. It is measured once attached, as its height can depend on
+  // where it sits on the screen.
+  layer_add_child(s_content_layer, message_bubble_get_layer(bubble));
+  message_bubble_layout(bubble, y);
+  return message_bubble_get_height(bubble);
+}
+
 static void rebuild_scroll_content(void) {
   // Save current scroll position to restore after rebuild
   GPoint saved_offset = scroll_layer_get_content_offset(s_scroll_layer);
@@ -126,24 +143,12 @@ static void rebuild_scroll_content(void) {
 
   // Create new bubbles from message data
   int y_offset = 0;
-  int bubble_max_width = s_content_width;
 
   for (int i = 0; i < s_message_count; i++) {
-    MessageBubble *bubble = message_bubble_create(
-      s_messages[i].text,
-      s_messages[i].is_user,
-      bubble_max_width
-    );
-
-    if (bubble) {
-      s_bubbles[s_bubble_count++] = bubble;
-
-      // Position bubble. It is measured once attached, as its height can depend on
-      // where it sits on the screen.
-      layer_add_child(s_content_layer, message_bubble_get_layer(bubble));
-      message_bubble_layout(bubble, y_offset);
-
-      y_offset += message_bubble_get_height(bubble);
+    const Message *message = &s_messages[i];
+    y_offset += add_bubble(message->text, message->is_user ? MessageStyleUser : MessageStyleClaude, y_offset);
+    if (message->activity[0]) {
+      y_offset += add_bubble(message->activity, MessageStyleActivity, y_offset);
     }
   }
 
@@ -208,6 +213,7 @@ static void add_user_message(const char *text) {
 
   // Add the new message
   snprintf(s_messages[s_message_count].text, sizeof(s_messages[s_message_count].text), "%s", text);
+  s_messages[s_message_count].activity[0] = '\0';
   s_messages[s_message_count].is_user = true;
   s_message_count++;
 
@@ -223,11 +229,20 @@ static void add_assistant_message(const char *text) {
 
   // Add the new message
   snprintf(s_messages[s_message_count].text, sizeof(s_messages[s_message_count].text), "%s", text);
+  s_messages[s_message_count].activity[0] = '\0';
   s_messages[s_message_count].is_user = false;
   s_message_count++;
 
   // Rebuild UI
   rebuild_scroll_content();
+}
+
+// Show what Claude is doing below the question, which is the last message while waiting
+static void set_activity(const char *text) {
+  if (s_message_count > 0) {
+    Message *question = &s_messages[s_message_count - 1];
+    snprintf(question->activity, sizeof(question->activity), "%s", text);
+  }
 }
 
 static void scroll_to_bottom(void) {
@@ -305,6 +320,7 @@ static void dictation_session_callback(DictationSession *session, DictationSessi
   if (status == DictationSessionStatusSuccess && transcription) {
     // Add the transcription as a user message
     add_user_message(transcription);
+    s_is_following = true;
     scroll_to_bottom();
 
     // Send the question to the phone
@@ -329,6 +345,7 @@ static int scroll_step(void) {
 
 static void up_click_handler(ClickRecognizerRef recognizer, void *context) {
   // Scroll up
+  s_is_following = false;
   GPoint offset = scroll_layer_get_content_offset(s_scroll_layer);
   offset.y += scroll_step();
   scroll_layer_set_content_offset(s_scroll_layer, offset, true);
@@ -432,9 +449,10 @@ static void window_unload(Window *window) {
 
 void chat_window_handle_inbox(DictionaryIterator *iterator) {
   Tuple *text_tuple = dict_find(iterator, MESSAGE_KEY_RESPONSE_TEXT);
+  Tuple *activity_tuple = dict_find(iterator, MESSAGE_KEY_ACTIVITY);
   Tuple *id_tuple = dict_find(iterator, MESSAGE_KEY_REQUEST_ID);
 
-  if (!text_tuple || !id_tuple) {
+  if ((!text_tuple && !activity_tuple) || !id_tuple) {
     return;
   }
 
@@ -444,7 +462,17 @@ void chat_window_handle_inbox(DictionaryIterator *iterator) {
     return;
   }
 
-  finish_request(text_tuple->value->cstring);
+  if (activity_tuple) {
+    set_activity(activity_tuple->value->cstring);
+  }
+  if (text_tuple) {
+    finish_request(text_tuple->value->cstring);
+  } else {
+    rebuild_scroll_content();
+    if (s_is_following) {
+      scroll_to_bottom();
+    }
+  }
 }
 
 void chat_window_handle_sent(void) {

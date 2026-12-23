@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { startApp, reply, plain } = require('./helpers');
+const { startApp, reply, plain, sse, streamBlock, streamStart, streamEnd } = require('./helpers');
 
 const KEY = { api_key: 'sk-secret', settings_version: '2' };
 
@@ -364,4 +364,84 @@ test('never logs secrets or conversations, nor sends settings to a server', () =
   app.ask('private question', true).respond(400, { error: { message: 'x' } });
   assert.doesNotMatch(app.logs.join('\n'), /sk-secret|private question/);
   assert.match(app.urls[0], /^data:text\/html/);
+});
+
+const ACTIVITY = { ...KEY, ...TODONT, show_activity: 'true' };
+const activityOf = (app) => app.sent.filter((m) => m.ACTIVITY).map((m) => m.ACTIVITY);
+
+test('shows what Claude is doing while it answers', () => {
+  const app = startApp(ACTIVITY);
+  const request = app.ask('Tick off fries', true);
+  assert.equal(request.body.stream, true);
+  request.receive(streamStart);
+  // Cut in the middle of lines, as the network does
+  const blocks = TOOL_TURN.map(streamBlock).join('');
+  for (let i = 0; i < blocks.length; i += 37) request.receive(blocks.slice(i, i + 37));
+  const seen = activityOf(app);
+  assert.deepEqual(seen, ['Thinking…', 'Thought', 'Thought\nCalling complete_tasks…', 'Thought\nCalled complete_tasks']);
+  request.receive(streamEnd('end_turn'));
+  request.onload();
+  assert.equal(app.lastSent().RESPONSE_TEXT, 'Done.');
+  assert.equal(app.lastSent().ACTIVITY, 'Thought\nCalled complete_tasks');
+  // Put together the same as without streaming
+  assert.deepEqual(plain(app.ask('Did you?').body.messages[1].content), TOOL_TURN.slice(2));
+});
+
+test('works when a stream arrives all at once, or as plain JSON', () => {
+  const app = startApp(ACTIVITY);
+  app.ask('Hi', true).respond(200, streamStart + TOOL_TURN.map(streamBlock).join('') + streamEnd('end_turn'));
+  assert.equal(app.lastSent().RESPONSE_TEXT, 'Done.');
+  assert.match(app.lastSent().ACTIVITY, /Called complete_tasks/);
+  app.ask('Hi', true).respond(200, reply('Plain'));
+  assert.equal(app.lastSent().RESPONSE_TEXT, 'Plain');
+  assert.equal('ACTIVITY' in app.lastSent(), false);
+});
+
+test('remembers the tools that ran before a stream broke off', () => {
+  for (const [breakOff, message] of [
+    [(r) => r.onerror(), /Network error/],
+    [(r) => r.onload(), /connection to Claude was lost/],
+    [(r) => { r.receive(sse([{ type: 'error', error: { type: 'overloaded_error' } }])); r.onload(); }, /busy/],
+  ]) {
+    const app = startApp(ACTIVITY);
+    const request = app.ask('Tick off fries', true);
+    request.receive(streamStart + TOOL_TURN.slice(0, 5).map(streamBlock).join(''));
+    breakOff(request);
+    assert.match(app.lastSent().RESPONSE_TEXT, message);
+    const { messages } = app.ask('Try again').body;
+    assert.deepEqual(plain(messages[1].content), TOOL_TURN.slice(2, 5));
+    assert.match(messages[2].content, /may already have made changes/);
+  }
+});
+
+test('says when a tool failed, gave no result or ran more than once', () => {
+  const call = (id, name) => ({ type: 'mcp_tool_use', id, name, server_name: 'todont', input: {} });
+  const result = (id, is_error) => ({ type: 'mcp_tool_result', tool_use_id: id, is_error, content: [] });
+  const search = { type: 'server_tool_use', id: 's', name: 'web_search', input: { query: 'x' } };
+  const found = { type: 'web_search_tool_result', tool_use_id: 's', content: { type: 'web_search_tool_result_error' } };
+  const app = startApp(ACTIVITY);
+  const request = app.ask('Hi', true);
+  request.receive(streamStart + [call('1', 'add'), result('1', false), call('2', 'add'), result('2', false),
+    call('3', 'add'), result('3', true), search, found, call('4', 'slow')].map(streamBlock).join(''));
+  assert.equal(activityOf(app).at(-1), 'Called add ×2\nadd failed\nWeb search failed\nCalling slow…');
+  request.onerror();
+  assert.equal(app.lastSent().ACTIVITY, 'Called add ×2\nadd failed\nWeb search failed\nNo result from slow');
+});
+
+test('sends activity one at a time, and only the latest', () => {
+  const app = startApp(ACTIVITY);
+  app.holdSends = true;
+  const request = app.ask('Hi', true);
+  request.receive(streamStart + TOOL_TURN.slice(0, 5).map(streamBlock).join(''));
+  assert.deepEqual(activityOf(app), ['Thinking…']);
+  app.confirmSend();
+  assert.deepEqual(activityOf(app), ['Thinking…', 'Thought\nCalled complete_tasks']);
+});
+
+test('does not stream or send activity unless asked to', () => {
+  const app = startApp({ ...KEY, ...TODONT });
+  const request = app.ask('Hi', true);
+  assert.equal(request.body.stream, undefined);
+  request.respond(200, reply('', { content: TOOL_TURN }));
+  assert.equal('ACTIVITY' in app.lastSent(), false);
 });

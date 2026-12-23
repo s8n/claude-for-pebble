@@ -6,6 +6,9 @@ var settingsPage = require('./settings_page.json');
 // less the terminator
 var MAX_REPLY_BYTES = 1023;
 
+// Longest description of what Claude is doing: CHAT_ACTIVITY_BUFFER_SIZE, likewise
+var MAX_ACTIVITY_BYTES = 255;
+
 // Messages to remember, in question and answer pairs
 var MAX_HISTORY = 20;
 
@@ -19,6 +22,10 @@ var SEND_ATTEMPTS = 3;
 var history = [];
 var failureNote = '';
 var cancelRequest = null;
+
+// Progress is sent one message at a time, skipping what is outdated by then
+var isSendingActivity = false;
+var nextActivity = null;
 
 function utf8Length(character) {
   var code = character.charCodeAt(0);
@@ -57,11 +64,43 @@ function sendToWatch(message, attempts) {
   });
 }
 
-function sendReply(requestId, text) {
-  sendToWatch({
+function sendReply(requestId, text, activity) {
+  var message = {
     'REQUEST_ID': requestId,
     'RESPONSE_TEXT': truncate(text, MAX_REPLY_BYTES)
-  }, SEND_ATTEMPTS);
+  };
+  if (activity && activity.length > 0) {
+    message.ACTIVITY = joinActivity(activity);
+  }
+  nextActivity = null;
+  sendToWatch(message, SEND_ATTEMPTS);
+}
+
+// The last lines matter most, so drop the first ones if they don't all fit
+function joinActivity(lines) {
+  var text = lines.join('\n');
+  while (lines.length > 1 && truncate(text, MAX_ACTIVITY_BYTES) !== text) {
+    lines = lines.slice(1);
+    text = lines.join('\n');
+  }
+  return truncate(text, MAX_ACTIVITY_BYTES);
+}
+
+function sendActivity(requestId, lines) {
+  nextActivity = { 'REQUEST_ID': requestId, 'ACTIVITY': joinActivity(lines) };
+  if (!isSendingActivity) {
+    sendNextActivity();
+  }
+}
+
+function sendNextActivity() {
+  var message = nextActivity;
+  nextActivity = null;
+  isSendingActivity = !!message;
+  if (message) {
+    // Not worth trying again if it fails: there will be another, or the reply
+    Pebble.sendAppMessage(message, sendNextActivity, sendNextActivity);
+  }
 }
 
 function sendReadyStatus() {
@@ -114,13 +153,15 @@ function handleQuestion(question, requestId, isNewChat) {
     return;
   }
 
-  cancelRequest = claude.ask(current, addQuestion(history, question), function (result) {
+  cancelRequest = claude.ask(current, addQuestion(history, question), function (lines) {
+    sendActivity(requestId, lines);
+  }, function (result) {
     cancelRequest = null;
     if (result.messages) {
       history = trimHistory(result.messages);
       failureNote = result.ok ? '' : describeFailure(result);
     }
-    sendReply(requestId, result.text);
+    sendReply(requestId, result.text, current.showActivity ? result.activity : null);
   });
 }
 

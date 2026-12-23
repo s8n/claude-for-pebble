@@ -16,6 +16,12 @@ function startApp(stored = {}) {
     getResponseHeader(name) { return (this.responseHeaders || {})[name] || null; }
     send(body) { this.body = JSON.parse(body); app.requests.push(this); }
     abort() { this.aborted = true; }
+    receive(text) {
+      this.status = 200;
+      this.responseText = (this.responseText || '') + text;
+      this.readyState = 3;
+      this.onreadystatechange();
+    }
     respond(status, body, headers) {
       this.responseHeaders = headers;
       this.status = status;
@@ -42,6 +48,10 @@ function startApp(stored = {}) {
         if (app.failSends > 0) {
           app.failSends--;
           onFailure();
+        } else if (app.holdSends) {
+          app.confirmSend = onSuccess;
+        } else if (onSuccess) {
+          onSuccess();
         }
       },
     },
@@ -77,4 +87,23 @@ const reply = (text, extra) => ({ stop_reason: 'end_turn', content: [{ type: 'te
 // Objects made in the vm have other prototypes, which deepEqual minds
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
-module.exports = { startApp, reply, plain };
+
+// The events of a streamed response, with everything but tool results in pieces
+const sse = (events) => events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join('');
+const streamBlock = (block, index) => {
+  const { text, thinking, signature, input, ...start } = block;
+  const deltas = [];
+  if (text !== undefined) { start.text = ''; deltas.push(...(text.match(/.{1,3}/g) || []).map((t) => ({ type: 'text_delta', text: t }))); }
+  if (thinking !== undefined) { start.thinking = ''; deltas.push({ type: 'thinking_delta', thinking }); }
+  if (signature) { start.signature = ''; deltas.push({ type: 'signature_delta', signature }); }
+  if (input) { start.input = {}; deltas.push(...JSON.stringify(input).match(/.{1,5}/g).map((j) => ({ type: 'input_json_delta', partial_json: j }))); }
+  return sse([
+    { type: 'content_block_start', index, content_block: start },
+    ...deltas.map((delta) => ({ type: 'content_block_delta', index, delta })),
+    { type: 'content_block_stop', index },
+  ]);
+};
+const streamStart = sse([{ type: 'message_start', message: { content: [] } }, { type: 'ping' }]);
+const streamEnd = (stop_reason) => sse([{ type: 'message_delta', delta: { stop_reason } }, { type: 'message_stop' }]);
+
+module.exports = { startApp, reply, plain, sse, streamBlock, streamStart, streamEnd };

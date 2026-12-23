@@ -33,6 +33,7 @@
       "REQUEST_ID",
       "NEW_CHAT",
       "RESPONSE_TEXT",
+      "ACTIVITY",
       "READY_STATUS"
     ],
     "resources": {

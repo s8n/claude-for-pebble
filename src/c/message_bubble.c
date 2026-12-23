@@ -4,11 +4,12 @@
 #define MAX_TEXT_HEIGHT 4000
 #define ROUND_TEXT_INSET 8
 #define MESSAGE_FONT FONT_KEY_GOTHIC_24_BOLD
+#define ACTIVITY_FONT FONT_KEY_GOTHIC_18
 
 struct MessageBubble {
   Layer *layer;
   TextLayer *text_layer;
-  bool is_user;
+  MessageStyle style;
   int max_width;
 };
 
@@ -19,7 +20,7 @@ static void background_update_proc(Layer *layer, GContext *ctx) {
   }
 
   // Only draw background for user messages (rectangle spanning full width)
-  if (bubble->is_user) {
+  if (bubble->style == MessageStyleUser) {
     GRect bounds = layer_get_bounds(layer);
     graphics_context_set_fill_color(ctx, GColorLightGray);
     graphics_fill_rect(ctx, bounds, 0, GCornerNone);  // No rounded corners
@@ -27,13 +28,13 @@ static void background_update_proc(Layer *layer, GContext *ctx) {
   // Claude messages have no background (white on white)
 }
 
-MessageBubble* message_bubble_create(const char *text, bool is_user, int max_width) {
+MessageBubble* message_bubble_create(const char *text, MessageStyle style, int max_width) {
   MessageBubble *bubble = malloc(sizeof(MessageBubble));
   if (!bubble) {
     return NULL;
   }
 
-  bubble->is_user = is_user;
+  bubble->style = style;
   bubble->max_width = max_width;
 
   // Create container layer with background (full width)
@@ -44,10 +45,10 @@ MessageBubble* message_bubble_create(const char *text, bool is_user, int max_wid
   // Create text layer (sized in message_bubble_layout)
   bubble->text_layer = text_layer_create(GRectZero);
   text_layer_set_text(bubble->text_layer, text);
-  text_layer_set_font(bubble->text_layer, fonts_get_system_font(MESSAGE_FONT));
+  text_layer_set_font(bubble->text_layer, fonts_get_system_font(style == MessageStyleActivity ? ACTIVITY_FONT : MESSAGE_FONT));
   text_layer_set_text_alignment(bubble->text_layer, PBL_IF_ROUND_ELSE(GTextAlignmentCenter, GTextAlignmentLeft));
   text_layer_set_background_color(bubble->text_layer, GColorClear);
-  text_layer_set_text_color(bubble->text_layer, GColorBlack);
+  text_layer_set_text_color(bubble->text_layer, style == MessageStyleActivity ? GColorDarkGray : GColorBlack);
   layer_add_child(bubble->layer, text_layer_get_layer(bubble->text_layer));
 
   return bubble;
