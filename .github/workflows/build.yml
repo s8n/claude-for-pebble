@@ -1,0 +1,45 @@
+name: Build
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run phone-side tests
+        run: npm test
+
+      - name: Install the Pebble SDK
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          export PATH="$HOME/.local/bin:$PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          uv tool install pebble-tool
+          yes | pebble sdk install latest
+
+      - name: Build
+        run: pebble build
+
+      - name: Upload the app
+        uses: actions/upload-artifact@v4
+        with:
+          name: claude-for-pebble
+          path: build/*.pbw
+          if-no-files-found: error

@@ -1,4 +1,5 @@
-# Simple workflow for deploying static content to GitHub Pages
+# Deploys config/, the settings page used by app versions up to 1.14.0.
+# Later versions have the page built in (src/settings).
 name: Deploy static content to Pages
 
 on:
@@ -33,11 +34,12 @@ jobs:
         uses: actions/checkout@v4
       - name: Setup Pages
         uses: actions/configure-pages@v5
+      - name: Collect the site
+        run: mkdir _site && cp -r config _site/config
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          # Upload entire repository
-          path: '.'
+          path: _site
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4

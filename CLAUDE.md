@@ -9,17 +9,20 @@ This is a Pebble smartwatch application written in C using the Pebble SDK.
 ## Supported Platforms
 
 The app targets multiple Pebble watch models:
-- aplite (Pebble classic)
 - basalt (Pebble Time)
-- chalk (Pebble Time Round)
 - diorite (Pebble 2)
+- flint (Pebble 2 Duo)
 - emery (Pebble Time 2)
+- gabbro (Pebble Round 2)
 
 ## Commands
 
 ```bash
 # Build the app for all platforms
 pebble build
+
+# Test the phone-side JavaScript
+npm test
 
 # Clean build artifacts
 pebble clean
@@ -29,6 +32,10 @@ pebble install --emulator basalt
 
 # Screenshot the running emulator
 pebble screenshot --no-open screenshot.png
+
+# Answer the next dictations in the emulator (keep running in the background).
+# Select starts dictation, and a second press confirms the transcription.
+pebble transcribe --emulator basalt "How tall is the Eiffel Tower"
 ```
 
 If you need more information on the `pebble` command or a sub-command, append `--help`.
@@ -37,21 +44,20 @@ If you need more information on the `pebble` command or a sub-command, append `-
 
 ```
 src/c/           - C source files for the watchapp
-src/pkjs/        - PebbleKitJS files (currently empty)
-worker_src/c/    - Worker source files (optional, not present)
-resources/       - Images, fonts, and other resources (not present)
+src/pkjs/        - PebbleKit JS files, which run on the phone (write ES5)
+src/settings/    - Settings page, bundled into src/pkjs/settings_page.json at build time
+config/          - Old hosted settings page, only for app versions up to 1.14.0
+test/            - Tests for src/pkjs
+tools/           - Build helpers
+resources/       - Images and vector animations
 ```
-## Configuration
-
-By default, this project is initialized as a watchface. To make it an app, replace "watchface": true with "watchface": false in package.json.
 
 ## Architecture
 
-The application follows the standard Pebble app architecture:
-
-1. **Main Entry Point**: `src/c` - The `main()` function initializes the app and starts the event loop
-2. **Window Management**: Single window app with text layer for displaying button press feedback
-3. **Event Handling**: Button click handlers registered via `prv_click_config_provider` for UP, DOWN, and SELECT buttons
+1. **Windows**: `claude-for-pebble.c` shows the welcome window, or goes straight to the chat window on quick launch. The setup window covers them while there is no API key.
+2. **Conversation**: The chat window dictates a question and sends it to the phone as `REQUEST_CHAT` with a `REQUEST_ID`, and `NEW_CHAT` for the first question. The phone keeps the history and answers with one `RESPONSE_TEXT` that echoes the `REQUEST_ID`. The watch ignores replies it no longer expects.
+3. **Claude API**: `src/pkjs/claude.js` calls the Messages API with XMLHttpRequest. `fetch()` doesn't exist in PebbleKit JS on iOS.
+4. **Settings**: Stored in the phone's localStorage. An empty value means the default. Never log settings or conversations, as they contain API keys and private text.
 
 ## SDK Documentation
 

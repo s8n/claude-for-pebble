@@ -5,11 +5,15 @@
 
 #define MAX_MESSAGES 10
 #define SCROLL_OFFSET 60
-#define MESSAGE_BUFFER_SIZE 4096
+#define ROUND_FOOTER_MIN_Y 30
+
+// Give up on a reply after this long. Must be longer than TOTAL_TIMEOUT_MS in
+// src/pkjs/claude.js, so that the phone normally reports its own timeouts first.
+#define REPLY_TIMEOUT_MS (135 * 1000)
 
 // Message data structure
 typedef struct {
-  char text[512];
+  char text[CHAT_REPLY_BUFFER_SIZE];
   bool is_user;
 } Message;
 
@@ -34,6 +38,9 @@ static int s_content_width = 0;
 
 // Chat state
 static bool s_waiting_for_response = false;
+static bool s_is_new_chat = true;
+static uint32_t s_request_id = 0;
+static AppTimer *s_reply_timer;
 
 // Forward declarations
 static void rebuild_scroll_content(void);
@@ -41,7 +48,10 @@ static void dictation_session_callback(DictationSession *session, DictationSessi
 static void up_click_handler(ClickRecognizerRef recognizer, void *context);
 static void down_click_handler(ClickRecognizerRef recognizer, void *context);
 static void click_config_provider(void *context);
-static void send_chat_request(void);
+static int scroll_step(void);
+static void start_dictation(void);
+static void send_chat_request(const char *question);
+static void finish_request(const char *text);
 static void shift_messages(void);
 static void add_assistant_message(const char *text);
 static void scroll_to_bottom(void);
@@ -63,9 +73,16 @@ static void window_load(Window *window) {
   s_content_width = bounds.size.w;
   int status_bar_height = STATUS_BAR_LAYER_HEIGHT;
 
+  // Each time the window opens, a new conversation starts
+  s_is_new_chat = true;
+
   // Create scroll layer (below status bar)
   s_scroll_layer = scroll_layer_create(GRect(0, status_bar_height, s_content_width, bounds.size.h - status_bar_height));
   scroll_layer_set_shadow_hidden(s_scroll_layer, true);
+#if defined(PBL_ROUND)
+  // Text follows the round edge, which only works when scrolling page by page
+  scroll_layer_set_paging(s_scroll_layer, true);
+#endif
   layer_add_child(window_layer, scroll_layer_get_layer(s_scroll_layer));
 
   // Create content layer (will be resized in rebuild)
@@ -84,17 +101,15 @@ static void window_load(Window *window) {
   rebuild_scroll_content();
 
   // Start dictation session automatically when window loads
-  if (!s_waiting_for_response) {
-    s_dictation_session = dictation_session_create(sizeof(char) * 256, dictation_session_callback, NULL);
-    if (s_dictation_session) {
-      dictation_session_start(s_dictation_session);
-    }
-  }
+  start_dictation();
 }
 
 static void rebuild_scroll_content(void) {
   // Save current scroll position to restore after rebuild
   GPoint saved_offset = scroll_layer_get_content_offset(s_scroll_layer);
+
+  // Text flow on round displays is computed from the unscrolled position
+  scroll_layer_set_content_offset(s_scroll_layer, GPointZero, false);
 
   // Destroy old bubbles
   for (int i = 0; i < s_bubble_count; i++) {
@@ -123,13 +138,10 @@ static void rebuild_scroll_content(void) {
     if (bubble) {
       s_bubbles[s_bubble_count++] = bubble;
 
-      // Position bubble
-      Layer *bubble_layer = message_bubble_get_layer(bubble);
-      GRect frame = layer_get_frame(bubble_layer);
-      frame.origin.x = 0;
-      frame.origin.y = y_offset;
-      layer_set_frame(bubble_layer, frame);
-      layer_add_child(s_content_layer, bubble_layer);
+      // Position bubble. It is measured once attached, as its height can depend on
+      // where it sits on the screen.
+      layer_add_child(s_content_layer, message_bubble_get_layer(bubble));
+      message_bubble_layout(bubble, y_offset);
 
       y_offset += message_bubble_get_height(bubble);
     }
@@ -143,6 +155,16 @@ static void rebuild_scroll_content(void) {
   }
 
   int footer_height = chat_footer_get_height(s_footer);
+#if defined(PBL_ROUND)
+  // Don't split the footer across pages, and keep it clear of the narrow top edge
+  int page_height = scroll_step();
+  if (y_offset % page_height + footer_height > page_height) {
+    y_offset += page_height - y_offset % page_height;
+  }
+  if (y_offset % page_height < ROUND_FOOTER_MIN_Y) {
+    y_offset += ROUND_FOOTER_MIN_Y - y_offset % page_height;
+  }
+#endif
   Layer *footer_layer = chat_footer_get_layer(s_footer);
   GRect footer_frame = layer_get_frame(footer_layer);
   footer_frame.origin.x = 0;
@@ -199,7 +221,7 @@ static void add_assistant_message(const char *text) {
     shift_messages();
   }
 
-  // Add empty or initial assistant message
+  // Add the new message
   snprintf(s_messages[s_message_count].text, sizeof(s_messages[s_message_count].text), "%s", text);
   s_messages[s_message_count].is_user = false;
   s_message_count++;
@@ -220,42 +242,65 @@ static void scroll_to_bottom(void) {
   scroll_layer_set_content_offset(s_scroll_layer, GPoint(0, -max_offset), true);
 }
 
-static void send_chat_request(void) {
-  // Encode all messages into format: "[U]msg1[A]msg2[U]msg3..."
-  static char encoded_buffer[MESSAGE_BUFFER_SIZE];
-  encoded_buffer[0] = '\0';
+static void reply_timeout_handler(void *context) {
+  s_reply_timer = NULL;
+  finish_request("No reply from your phone. Please try again.");
+}
 
-  for (int i = 0; i < s_message_count; i++) {
-    const char *prefix = s_messages[i].is_user ? "[U]" : "[A]";
-    size_t current_len = strlen(encoded_buffer);
-    size_t available = MESSAGE_BUFFER_SIZE - current_len - 1;
-
-    // Add prefix
-    strncat(encoded_buffer, prefix, available);
-    current_len = strlen(encoded_buffer);
-    available = MESSAGE_BUFFER_SIZE - current_len - 1;
-
-    // Add message text
-    strncat(encoded_buffer, s_messages[i].text, available);
+static void send_chat_request(const char *question) {
+  // The phone echoes this ID, so a reply to an abandoned question can be told apart
+  if (s_request_id == 0) {
+    s_request_id = (uint32_t)time(NULL);
   }
+  s_request_id++;
 
-  // Send via AppMessage
+  s_waiting_for_response = true;
+  chat_window_set_footer_animating(true);
+  s_reply_timer = app_timer_register(REPLY_TIMEOUT_MS, reply_timeout_handler, NULL);
+
   DictionaryIterator *iter;
   AppMessageResult result = app_message_outbox_begin(&iter);
 
   if (result == APP_MSG_OK) {
-    dict_write_cstring(iter, MESSAGE_KEY_REQUEST_CHAT, encoded_buffer);
+    dict_write_cstring(iter, MESSAGE_KEY_REQUEST_CHAT, question);
+    dict_write_uint32(iter, MESSAGE_KEY_REQUEST_ID, s_request_id);
+    dict_write_uint8(iter, MESSAGE_KEY_NEW_CHAT, s_is_new_chat ? 1 : 0);
     result = app_message_outbox_send();
+  }
 
-    if (result == APP_MSG_OK) {
-      APP_LOG(APP_LOG_LEVEL_DEBUG, "Sent REQUEST_CHAT: %d bytes", (int)strlen(encoded_buffer));
-      s_waiting_for_response = true;
-      chat_window_set_footer_animating(true);
-    } else {
-      APP_LOG(APP_LOG_LEVEL_ERROR, "Failed to send REQUEST_CHAT: %d", (int)result);
-    }
-  } else {
-    APP_LOG(APP_LOG_LEVEL_ERROR, "Failed to begin outbox: %d", (int)result);
+  if (result != APP_MSG_OK) {
+    APP_LOG(APP_LOG_LEVEL_ERROR, "Failed to send question: %d", (int)result);
+    chat_window_handle_send_failed();
+    return;
+  }
+
+  s_is_new_chat = false;
+}
+
+// Stop waiting and show the reply, or what went wrong
+static void finish_request(const char *text) {
+  if (!s_waiting_for_response) {
+    return;
+  }
+
+  s_waiting_for_response = false;
+  if (s_reply_timer) {
+    app_timer_cancel(s_reply_timer);
+    s_reply_timer = NULL;
+  }
+
+  chat_window_set_footer_animating(false);
+  add_assistant_message(text);
+}
+
+static void start_dictation(void) {
+  if (s_waiting_for_response || s_dictation_session) {
+    return;
+  }
+
+  s_dictation_session = dictation_session_create(CHAT_QUESTION_BUFFER_SIZE, dictation_session_callback, NULL);
+  if (s_dictation_session) {
+    dictation_session_start(s_dictation_session);
   }
 }
 
@@ -265,8 +310,8 @@ static void dictation_session_callback(DictationSession *session, DictationSessi
     add_user_message(transcription);
     scroll_to_bottom();
 
-    // Send chat request to JS
-    send_chat_request();
+    // Send the question to the phone
+    send_chat_request(transcription);
   } else {
     // Dictation was canceled or failed
     // If there are no messages, return to welcome screen
@@ -280,32 +325,28 @@ static void dictation_session_callback(DictationSession *session, DictationSessi
   s_dictation_session = NULL;
 }
 
+static int scroll_step(void) {
+  // Round displays scroll by whole pages, to keep text clear of the edge
+  return PBL_IF_ROUND_ELSE(layer_get_bounds(scroll_layer_get_layer(s_scroll_layer)).size.h, SCROLL_OFFSET);
+}
+
 static void up_click_handler(ClickRecognizerRef recognizer, void *context) {
   // Scroll up
   GPoint offset = scroll_layer_get_content_offset(s_scroll_layer);
-  offset.y += SCROLL_OFFSET;
+  offset.y += scroll_step();
   scroll_layer_set_content_offset(s_scroll_layer, offset, true);
 }
 
 static void down_click_handler(ClickRecognizerRef recognizer, void *context) {
   // Scroll down
   GPoint offset = scroll_layer_get_content_offset(s_scroll_layer);
-  offset.y -= SCROLL_OFFSET;
+  offset.y -= scroll_step();
   scroll_layer_set_content_offset(s_scroll_layer, offset, true);
 }
 
 static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
-  // Don't allow dictation if waiting for response
-  if (s_waiting_for_response) {
-    return;
-  }
-
-  // Start dictation session
-  s_dictation_session = dictation_session_create(sizeof(char) * 256, dictation_session_callback, NULL);
-
-  if (s_dictation_session) {
-    dictation_session_start(s_dictation_session);
-  }
+  // Does nothing while waiting for a reply
+  start_dictation();
 }
 
 // TODO: Switch to the official action button API once it appears in the SDK
@@ -339,6 +380,13 @@ static void click_config_provider(void *context) {
 }
 
 static void window_unload(Window *window) {
+  // Abandon any question still in flight: its reply no longer has a window to go to
+  s_waiting_for_response = false;
+  if (s_reply_timer) {
+    app_timer_cancel(s_reply_timer);
+    s_reply_timer = NULL;
+  }
+
   // Clean up dictation session if still active
   if (s_dictation_session) {
     dictation_session_destroy(s_dictation_session);
@@ -366,41 +414,44 @@ static void window_unload(Window *window) {
   // Destroy UI components
   if (s_content_layer) {
     layer_destroy(s_content_layer);
+    s_content_layer = NULL;
   }
 
   if (s_scroll_layer) {
     scroll_layer_destroy(s_scroll_layer);
+    s_scroll_layer = NULL;
   }
 
   if (s_action_button_layer) {
     layer_destroy(s_action_button_layer);
+    s_action_button_layer = NULL;
   }
 
   if (s_status_bar) {
     status_bar_layer_destroy(s_status_bar);
+    s_status_bar = NULL;
   }
 }
 
 void chat_window_handle_inbox(DictionaryIterator *iterator) {
-  // Handle incoming messages from JS
-  Tuple *response_text_tuple = dict_find(iterator, MESSAGE_KEY_RESPONSE_TEXT);
-  Tuple *response_end_tuple = dict_find(iterator, MESSAGE_KEY_RESPONSE_END);
+  Tuple *text_tuple = dict_find(iterator, MESSAGE_KEY_RESPONSE_TEXT);
+  Tuple *id_tuple = dict_find(iterator, MESSAGE_KEY_REQUEST_ID);
 
-  if (response_text_tuple) {
-    // Received complete response text
-    const char *text = response_text_tuple->value->cstring;
-    APP_LOG(APP_LOG_LEVEL_DEBUG, "Received RESPONSE_TEXT: %s", text);
-
-    // Add as new assistant message
-    add_assistant_message(text);
+  if (!text_tuple || !id_tuple) {
+    return;
   }
 
-  if (response_end_tuple) {
-    // Response complete - unlock UI
-    APP_LOG(APP_LOG_LEVEL_DEBUG, "Received RESPONSE_END");
-    s_waiting_for_response = false;
-    chat_window_set_footer_animating(false);
+  // The window may have been closed, or a new conversation started, since the question
+  if (!s_waiting_for_response || id_tuple->value->uint32 != s_request_id) {
+    APP_LOG(APP_LOG_LEVEL_DEBUG, "Ignoring a reply that is no longer expected");
+    return;
   }
+
+  finish_request(text_tuple->value->cstring);
+}
+
+void chat_window_handle_send_failed(void) {
+  finish_request("Couldn't reach your phone. Please try again.");
 }
 
 Window* chat_window_create(void) {

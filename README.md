@@ -5,10 +5,25 @@ Chat with Claude AI directly from your Pebble smartwatch. This app is unaffiliat
 ## Features
 
 - **Voice Input.** Use Pebble's built-in voice dictation to send messages to Claude
-- **Real-time Streaming.** Receive responses from Claude as they're generated, streamed in real-time to your watch
 - **Conversation History.** Maintains context throughout your conversation with scrollable message history
 - **Animated Claude Spark.** Features the iconic Claude spark animation while waiting for responses
-- **Configurable.** Customize API endpoint, model selection, and system prompts
+- **Web Search.** Optionally let Claude look up current information
+- **MCP Servers.** Connect remote MCP servers to give Claude more tools
+- **Configurable.** Choose the model, instructions and API endpoint. Your API key is stored on your phone and sent only to the API
+
+## Supported Watches
+
+Pebble Time and Time Steel (`basalt`), Pebble 2 (`diorite`), Pebble 2 Duo (`flint`), Pebble Time 2 (`emery`) and Pebble Round 2 (`gabbro`).
+
+## Development
+
+```bash
+pebble build                      # build for all watches
+pebble install --emulator emery   # run in an emulator
+npm test                          # test the phone-side JavaScript
+```
+
+The settings page is in `src/settings` and is bundled into the app by `pebble build`. The older page in `config` is only there for app versions up to 1.14.0, which load it from the web.
 
 ## Screenshots
 

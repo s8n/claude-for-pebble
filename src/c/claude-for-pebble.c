@@ -58,6 +58,7 @@ static void inbox_dropped_callback(AppMessageResult reason, void *context) {
 
 static void outbox_failed_callback(DictionaryIterator *iterator, AppMessageResult reason, void *context) {
   APP_LOG(APP_LOG_LEVEL_ERROR, "Outbox send failed: %d", (int)reason);
+  chat_window_handle_send_failed();
 }
 
 static void outbox_sent_callback(DictionaryIterator *iterator, void *context) {
@@ -85,8 +86,14 @@ static void prv_init(void) {
   app_message_register_outbox_failed(outbox_failed_callback);
   app_message_register_outbox_sent(outbox_sent_callback);
 
-  // Open AppMessage with large inbox (for history) and large outbox (for chunks)
-  app_message_open(4096, 4096);
+  // The phone keeps the conversation, so each message carries one question or one reply
+  app_message_open(
+    dict_calc_buffer_size(2, CHAT_REPLY_BUFFER_SIZE, sizeof(uint32_t)),
+    dict_calc_buffer_size(3, CHAT_QUESTION_BUFFER_SIZE, sizeof(uint32_t), sizeof(uint8_t))
+  );
+
+  // Let taps and swipes act as button presses on watches with a touchscreen
+  (void)app_touch_navigation_enable(true);
 
   // Check launch reason to determine which window to show
   if (launch_reason() == APP_LAUNCH_QUICK_LAUNCH) {

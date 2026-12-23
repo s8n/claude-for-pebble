@@ -1,252 +1,141 @@
-// Parse encoded conversation string "[U]msg1[A]msg2..." into messages array
-function parseConversation(encoded) {
-  var messages = [];
-  var parts = encoded.split(/(\[U\]|\[A\])/);
+var claude = require('./claude');
+var settings = require('./settings');
+var settingsPage = require('./settings_page.json');
 
-  var currentRole = null;
-  for (var i = 0; i < parts.length; i++) {
-    if (parts[i] === '[U]') {
-      currentRole = 'user';
-    } else if (parts[i] === '[A]') {
-      currentRole = 'assistant';
-    } else if (parts[i] && parts[i].length > 0 && currentRole) {
-      messages.push({
-        role: currentRole,
-        content: parts[i]
-      });
-      currentRole = null;
-    }
+// Longest reply the watch can hold: CHAT_REPLY_BUFFER_SIZE in src/c/chat_window.h,
+// less the terminator
+var MAX_REPLY_BYTES = 1023;
+
+// Messages to remember, in question and answer pairs
+var MAX_HISTORY = 20;
+
+var SEND_ATTEMPTS = 3;
+
+// The current conversation. Only answered questions are added, so it always
+// starts with the user and alternates.
+var history = [];
+var cancelRequest = null;
+
+function utf8Length(character) {
+  var code = character.charCodeAt(0);
+  if (character.length > 1) {
+    return 4;
   }
-
-  return messages;
+  return code < 0x80 ? 1 : code < 0x800 ? 2 : 3;
 }
 
-// Get response from Claude API
-function getClaudeResponse(messages) {
-  var apiKey = localStorage.getItem('api_key');
-  var baseUrl = localStorage.getItem('base_url') || 'https://api.anthropic.com/v1/messages';
-  var model = localStorage.getItem('model') || 'claude-haiku-4-5';
-  var systemMessage = localStorage.getItem('system_message') || "You're running on a Pebble smartwatch. Please respond in plain text without any formatting, keeping your responses within 1-3 sentences.";
-  var webSearchEnabled = localStorage.getItem('web_search_enabled') === 'true';
-  var mcpServersJson = localStorage.getItem('mcp_servers');
+// Shorten text to fit the watch, without cutting a character in half
+function truncate(text, maxBytes) {
+  var characters = text.match(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\s\S]/g) || [];
+  var ellipsisBytes = 3;
+  var bytes = 0;
+  var fits = 0;
 
-  if (!apiKey) {
-    console.log('No API key configured');
-    // Send error, then end
-    Pebble.sendAppMessage({ 'RESPONSE_TEXT': 'No API key configured. Please configure in settings.' });
-    Pebble.sendAppMessage({ 'RESPONSE_END': 1 });
+  for (var i = 0; i < characters.length; i++) {
+    bytes += utf8Length(characters[i]);
+    if (bytes > maxBytes) {
+      return characters.slice(0, fits).join('').trim() + '…';
+    }
+    if (bytes <= maxBytes - ellipsisBytes) {
+      fits = i + 1;
+    }
+  }
+  return text;
+}
+
+function sendToWatch(message, attempts) {
+  Pebble.sendAppMessage(message, null, function () {
+    if (attempts > 1) {
+      sendToWatch(message, attempts - 1);
+    } else {
+      console.log('Could not send a message to the watch');
+    }
+  });
+}
+
+function sendReply(requestId, text) {
+  sendToWatch({
+    'REQUEST_ID': requestId,
+    'RESPONSE_TEXT': truncate(text, MAX_REPLY_BYTES)
+  }, SEND_ATTEMPTS);
+}
+
+function sendReadyStatus() {
+  sendToWatch({ 'READY_STATUS': settings.load().apiKey ? 1 : 0 }, SEND_ATTEMPTS);
+}
+
+function handleQuestion(question, requestId, isNewChat) {
+  var current = settings.load();
+
+  if (cancelRequest) {
+    cancelRequest();
+    cancelRequest = null;
+  }
+  if (isNewChat) {
+    history = [];
+  }
+  if (!current.apiKey) {
+    sendReply(requestId, 'No API key configured. Please add one in settings.');
     return;
   }
 
-  console.log('Sending request to Claude API with ' + messages.length + ' messages');
-
-  var xhr = new XMLHttpRequest();
-  xhr.open('POST', baseUrl, true);
-  xhr.setRequestHeader('Content-Type', 'application/json');
-  xhr.setRequestHeader('x-api-key', apiKey);
-  xhr.setRequestHeader('anthropic-version', '2023-06-01');
-
-  // Add MCP beta header if MCP servers are configured
-  if (mcpServersJson && mcpServersJson.trim().length > 0) {
-    xhr.setRequestHeader('anthropic-beta', 'mcp-client-2025-04-04');
-    console.log('MCP beta header added');
-  }
-
-  xhr.timeout = 15000;
-
-  xhr.onload = function () {
-    if (xhr.status === 200) {
-      try {
-        var data = JSON.parse(xhr.responseText);
-
-        // Extract all text blocks from content array
-        if (data.content && data.content.length > 0) {
-          var responseText = '';
-          var mcpToolsUsed = 0;
-
-          for (var i = 0; i < data.content.length; i++) {
-            var block = data.content[i];
-            if (block.type === 'text' && block.text) {
-              responseText += block.text;
-            } else if (block.type === 'mcp_tool_use') {
-              // MCP tool is being called - log for debugging
-              mcpToolsUsed++;
-              console.log('MCP tool called: ' + block.name + ' on server ' + block.server_name);
-            } else if (block.type === 'mcp_tool_result') {
-              // MCP tool result received - log for debugging
-              console.log('MCP tool result received for tool_use_id: ' + block.tool_use_id);
-              responseText += '\n\n';
-            } else if (block.type === 'server_tool_use') {
-              responseText += '\n\n';
-            }
-          }
-
-          console.log(JSON.stringify(data.content, null, 2));
-
-          if (mcpToolsUsed > 0) {
-            console.log('Response used ' + mcpToolsUsed + ' MCP tool(s)');
-          }
-
-          responseText = responseText.trim();
-
-          if (responseText.length > 0) {
-            console.log('Sending response: ' + responseText);
-            Pebble.sendAppMessage({ 'RESPONSE_TEXT': responseText });
-          } else {
-            console.log('No text blocks in response');
-            Pebble.sendAppMessage({ 'RESPONSE_TEXT': 'No response from Claude' });
-          }
-        } else {
-          console.log('No content in response');
-          Pebble.sendAppMessage({ 'RESPONSE_TEXT': 'No response from Claude' });
-        }
-      } catch (e) {
-        console.log('Error parsing response: ' + e);
-        Pebble.sendAppMessage({ 'RESPONSE_TEXT': 'Error parsing response' });
-      }
-    } else {
-      console.log('API error: ' + xhr.status + ' - ' + xhr.responseText);
-      // Parse error response and extract message
-      var errorMessage = xhr.responseText;
-
-      try {
-        var errorData = JSON.parse(xhr.responseText);
-        if (errorData.error && errorData.error.message) {
-          errorMessage = errorData.error.message;
-        }
-      } catch (e) {
-        console.log('Failed to parse error response: ' + e);
-      }
-
-      // Send error
-      Pebble.sendAppMessage({ 'RESPONSE_TEXT': 'Error ' + xhr.status + ': ' + errorMessage });
+  var messages = history.concat({ role: 'user', content: question });
+  cancelRequest = claude.ask(current, messages, function (result) {
+    cancelRequest = null;
+    if (result.ok) {
+      history = messages.concat({ role: 'assistant', content: result.text }).slice(-MAX_HISTORY);
     }
+    sendReply(requestId, result.text);
+  });
+}
 
-    // Always send end signal
-    Pebble.sendAppMessage({ 'RESPONSE_END': 1 });
-  };
+// The settings page is part of the app rather than hosted, so that the API key
+// and MCP tokens never leave the phone.
+function settingsUrl() {
+  var data = JSON.stringify({ settings: settings.getSaved(), defaults: settings.DEFAULTS });
+  // Settings must not be able to close the <script> element they are placed in
+  data = data.replace(/</g, '\\u003c');
 
-  xhr.onerror = function () {
-    console.log('Network error');
-    Pebble.sendAppMessage({ 'RESPONSE_TEXT': 'Network error occurred' });
-    Pebble.sendAppMessage({ 'RESPONSE_END': 1 });
-  };
+  var html = settingsPage.html.replace('__SETTINGS_DATA__', function () {
+    return data;
+  });
+  return 'data:text/html;charset=utf-8,' + encodeURIComponent(html);
+}
 
-  xhr.ontimeout = function () {
-    console.log('Request timeout');
-    Pebble.sendAppMessage({ 'RESPONSE_TEXT': 'Request timed out. Likely problems on Anthropic\'s side.' });
-    Pebble.sendAppMessage({ 'RESPONSE_END': 1 });
-  };
-
-  var requestBody = {
-    model: model,
-    max_tokens: 256,
-    messages: messages
-  };
-
-  // Add system message if provided
-  if (systemMessage) {
-    requestBody.system = systemMessage;
-  }
-
-  // Add web search tool if enabled
-  if (webSearchEnabled) {
-    requestBody.tools = [{
-      type: 'web_search_20250305',
-      name: 'web_search',
-      max_uses: 5
-    }];
-  }
-
-  // Add MCP servers if configured
-  if (mcpServersJson && mcpServersJson.trim().length > 0) {
+// Phones decode the response once before passing it on; the emulator may not
+function parseSettings(response) {
+  try {
+    return JSON.parse(response);
+  } catch (e) {
     try {
-      var mcpServers = JSON.parse(mcpServersJson);
-      if (Array.isArray(mcpServers) && mcpServers.length > 0) {
-        requestBody.mcp_servers = mcpServers;
-        console.log('Added ' + mcpServers.length + ' MCP server(s) to request');
-      }
-    } catch (e) {
-      console.log('Error parsing MCP servers JSON: ' + e);
+      return JSON.parse(decodeURIComponent(response));
+    } catch (e2) {
+      return null;
     }
   }
-
-  console.log('Request body: ' + JSON.stringify(requestBody));
-  xhr.send(JSON.stringify(requestBody));
 }
 
-// Send ready status to watch
-function sendReadyStatus() {
-  var apiKey = localStorage.getItem('api_key');
-  var isReady = apiKey && apiKey.trim().length > 0 ? 1 : 0;
-
-  console.log('Sending READY_STATUS: ' + isReady);
-  Pebble.sendAppMessage({ 'READY_STATUS': isReady });
-}
-
-// Listen for app ready
 Pebble.addEventListener('ready', function () {
-  console.log('PebbleKit JS ready');
+  settings.migrate();
   sendReadyStatus();
 });
 
-// Listen for messages from watch
 Pebble.addEventListener('appmessage', function (e) {
-  console.log('Received message from watch');
-
   if (e.payload.REQUEST_CHAT) {
-    var encoded = e.payload.REQUEST_CHAT;
-    console.log('REQUEST_CHAT received: ' + encoded);
-
-    var messages = parseConversation(encoded);
-    console.log('Parsed ' + messages.length + ' messages');
-
-    getClaudeResponse(messages);
+    handleQuestion(e.payload.REQUEST_CHAT, e.payload.REQUEST_ID, !!e.payload.NEW_CHAT);
   }
 });
 
-// Listen for when the configuration page is opened
 Pebble.addEventListener('showConfiguration', function () {
-  // Get existing settings
-  var apiKey = localStorage.getItem('api_key') || '';
-  var baseUrl = localStorage.getItem('base_url') || '';
-  var model = localStorage.getItem('model') || '';
-  var systemMessage = localStorage.getItem('system_message') || '';
-  var webSearchEnabled = localStorage.getItem('web_search_enabled') || 'false';
-  var mcpServers = localStorage.getItem('mcp_servers') || '';
-
-  // Build configuration URL
-  var url = 'https://breitburg.github.io/claude-for-pebble/config/';
-  url += '?api_key=' + encodeURIComponent(apiKey);
-  url += '&base_url=' + encodeURIComponent(baseUrl);
-  url += '&model=' + encodeURIComponent(model);
-  url += '&system_message=' + encodeURIComponent(systemMessage);
-  url += '&web_search_enabled=' + encodeURIComponent(webSearchEnabled);
-  url += '&mcp_servers=' + encodeURIComponent(mcpServers);
-
-  console.log('Opening configuration page: ' + url);
-  Pebble.openURL(url);
+  settings.migrate();
+  Pebble.openURL(settingsUrl());
 });
 
-// Listen for when the configuration page is closed
 Pebble.addEventListener('webviewclosed', function (e) {
-  if (e && e.response) {
-    var settings = JSON.parse(decodeURIComponent(e.response));
-    console.log('Settings received: ' + JSON.stringify(settings));
-
-    // Save or clear settings in local storage
-    var keys = ['api_key', 'base_url', 'model', 'system_message', 'web_search_enabled', 'mcp_servers'];
-    keys.forEach(function (key) {
-      if (settings[key] && settings[key].trim() !== '') {
-        localStorage.setItem(key, settings[key]);
-        console.log(key + ' saved');
-      } else {
-        localStorage.removeItem(key);
-        console.log(key + ' cleared');
-      }
-    });
-
-    // Send updated ready status to watch
-    sendReadyStatus();
+  var values = e && e.response ? parseSettings(e.response) : null;
+  if (!values || typeof values !== 'object') {
+    return;
   }
+  settings.save(values);
+  sendReadyStatus();
 });
