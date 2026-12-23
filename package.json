@@ -1,7 +1,7 @@
 {
   "name": "inference",
-  "author": "Ilia Breitburg",
-  "version": "1.16.0",
+  "author": "Ilia Breitburg + ave",
+  "version": "1.16.1",
   "keywords": [
     "pebble-app"
   ],
