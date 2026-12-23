@@ -1,5 +1,6 @@
 #include "message_bubble.h"
 #include "activity_list.h"
+#include "claude_spark.h"
 #include "text_size.h"
 
 #define MESSAGE_PADDING 10
@@ -14,6 +15,7 @@ struct MessageBubble {
   Layer *layer;
   TextLayer *text_layer;  // NULL for MessageStyleActivity
   const char *text;
+  AppTimer *timer;  // Animates running steps
   MessageStyle style;
   int max_width;
 };
@@ -37,6 +39,12 @@ static void background_update_proc(Layer *layer, GContext *ctx) {
   }
 }
 
+static void next_frame_handler(void *context) {
+  MessageBubble *bubble = context;
+  bubble->timer = app_timer_register(CLAUDE_SPARK_FRAME_MS, next_frame_handler, bubble);
+  layer_mark_dirty(bubble->layer);
+}
+
 MessageBubble* message_bubble_create(const char *text, MessageStyle style, int max_width) {
   MessageBubble *bubble = malloc(sizeof(MessageBubble));
   if (!bubble) {
@@ -46,6 +54,7 @@ MessageBubble* message_bubble_create(const char *text, MessageStyle style, int m
   bubble->style = style;
   bubble->text = text;
   bubble->text_layer = NULL;
+  bubble->timer = NULL;
   bubble->max_width = max_width;
 
   // Create container layer with background (full width)
@@ -54,6 +63,9 @@ MessageBubble* message_bubble_create(const char *text, MessageStyle style, int m
   *(MessageBubble**)layer_get_data(bubble->layer) = bubble;
 
   if (style == MessageStyleActivity) {
+    if (activity_list_is_running(text)) {
+      bubble->timer = app_timer_register(CLAUDE_SPARK_FRAME_MS, next_frame_handler, bubble);
+    }
     return bubble;
   }
 
@@ -103,6 +115,10 @@ void message_bubble_layout(MessageBubble *bubble, int y) {
 void message_bubble_destroy(MessageBubble *bubble) {
   if (!bubble) {
     return;
+  }
+
+  if (bubble->timer) {
+    app_timer_cancel(bubble->timer);
   }
 
   if (bubble->text_layer) {

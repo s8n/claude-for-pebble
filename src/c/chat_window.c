@@ -1,6 +1,7 @@
 #include "chat_window.h"
 #include "message_bubble.h"
 #include "chat_footer.h"
+#include "activity_list.h"
 #include "claude_spark.h"
 #include "last_chat.h"
 
@@ -180,6 +181,14 @@ static void rebuild_scroll_content(void) {
     y_offset += add_bubble(RETRY_HINT, MessageStyleDetail, y_offset);
   }
 
+  // The footer shows that Claude is working, unless a step above does
+  bool is_step_running = s_message_count > 0 && activity_list_is_running(s_messages[s_message_count - 1].activity);
+  if (s_waiting_for_response && !is_step_running) {
+    chat_footer_start_animation(s_footer);
+  } else {
+    chat_footer_stop_animation(s_footer);
+  }
+
   // Add footer at the end
   // Add top padding only if last message is from user
   bool last_is_user = (s_message_count > 0) && s_messages[s_message_count - 1].is_user;
@@ -310,7 +319,12 @@ static void send_chat_request(const char *question) {
   s_request_id++;
 
   s_waiting_for_response = true;
-  chat_window_set_footer_animating(true);
+
+  // Show that in the footer, which may not have been visible
+  rebuild_scroll_content();
+  if (s_is_following) {
+    scroll_to_bottom();
+  }
 
   // In case the app is closed while waiting
   last_chat_save(question, "Closed before Claude answered.", (LastChatState) {
@@ -347,9 +361,8 @@ static void finish_request(const char *text, bool can_retry) {
     s_reply_timer = NULL;
   }
 
-  chat_window_set_footer_animating(false);
-
   // While waiting, the question is the last message
+  activity_list_stop(s_messages[s_message_count - 1].activity);
   last_chat_save(s_messages[s_message_count - 1].text, text, (LastChatState) {
     .can_retry = can_retry,
     .is_new_chat = s_is_new_chat,
@@ -614,17 +627,5 @@ void chat_window_continue_last_chat(void) {
 void chat_window_destroy(Window *window) {
   if (window) {
     window_destroy(window);
-  }
-}
-
-void chat_window_set_footer_animating(bool animating) {
-  if (!s_footer) {
-    return;
-  }
-
-  if (animating) {
-    chat_footer_start_animation(s_footer);
-  } else {
-    chat_footer_stop_animation(s_footer);
   }
 }

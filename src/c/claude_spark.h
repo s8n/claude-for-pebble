@@ -13,6 +13,8 @@ typedef enum {
   CLAUDE_SPARK_LARGE
 } ClaudeSparkSize;
 
+#define CLAUDE_SPARK_FRAME_MS 100
+
 typedef struct ClaudeSparkLayer ClaudeSparkLayer;
 
 /**
@@ -80,3 +82,11 @@ void claude_spark_set_size(ClaudeSparkLayer *spark, ClaudeSparkSize size);
  * @return true if animating, false otherwise
  */
 bool claude_spark_is_animating(ClaudeSparkLayer *spark);
+
+/**
+ * Draw a small spark without a layer. Which frame it shows depends on the time,
+ * so all of them move together. Redraw every CLAUDE_SPARK_FRAME_MS to animate it.
+ * @param ctx The graphics context
+ * @param center Where to draw it
+ */
+void claude_spark_draw_animated(GContext *ctx, GPoint center);

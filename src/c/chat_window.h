@@ -36,12 +36,6 @@ void chat_window_continue_last_chat(void);
 void chat_window_destroy(Window *window);
 
 /**
- * Control the footer Claude spark animation.
- * @param animating true to animate (thinking), false to stop
- */
-void chat_window_set_footer_animating(bool animating);
-
-/**
  * Handle incoming AppMessage from JavaScript.
  * @param iterator Dictionary iterator with message data
  */

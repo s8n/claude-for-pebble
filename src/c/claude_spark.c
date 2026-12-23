@@ -164,6 +164,22 @@ bool claude_spark_is_animating(ClaudeSparkLayer *spark) {
   return spark ? spark->is_animating : false;
 }
 
+void claude_spark_draw_animated(GContext *ctx, GPoint center) {
+  if (!s_small_sequence) {
+    return;
+  }
+
+  time_t seconds;
+  uint16_t milliseconds;
+  time_ms(&seconds, &milliseconds);
+  uint32_t ticks = (uint32_t)seconds * (1000 / CLAUDE_SPARK_FRAME_MS) + milliseconds / CLAUDE_SPARK_FRAME_MS;
+
+  int num_frames = gdraw_command_sequence_get_num_frames(s_small_sequence);
+  GDrawCommandFrame *frame = gdraw_command_sequence_get_frame_by_index(s_small_sequence, ticks % num_frames);
+  GSize size = gdraw_command_sequence_get_bounds_size(s_small_sequence);
+  gdraw_command_frame_draw(ctx, s_small_sequence, frame, GPoint(center.x - size.w / 2, center.y - size.h / 2));
+}
+
 // Private helper functions
 
 static GDrawCommandSequence* get_sequence_for_size(ClaudeSparkSize size) {

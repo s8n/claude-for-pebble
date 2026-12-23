@@ -13,6 +13,7 @@ struct ChatFooter {
   ClaudeSparkLayer *spark;
   TextLayer *text_layer;
   int height;
+  bool is_disclaimer_hidden;
 };
 
 ChatFooter* chat_footer_create(int width) {
@@ -22,6 +23,7 @@ ChatFooter* chat_footer_create(int width) {
   }
 
   bool is_hidden = persist_read_bool(KEY_DISCLAIMER_HIDDEN);
+  footer->is_disclaimer_hidden = is_hidden;
 
   // Calculate text dimensions
   int text_x = PADDING + SPARK_SIZE + PADDING;
@@ -42,7 +44,8 @@ ChatFooter* chat_footer_create(int width) {
   text_x = spark_x + SPARK_SIZE + PADDING;
   text_width = text_size.w;
 #else
-  int spark_x = PADDING;
+  // By itself, it is where activity_list.c draws the first one
+  int spark_x = is_hidden ? 2 : PADDING;
 #endif
 
   // Calculate footer height dynamically (no top padding)
@@ -71,6 +74,7 @@ ChatFooter* chat_footer_create(int width) {
   text_layer_set_background_color(footer->text_layer, GColorClear);
   layer_set_hidden(text_layer_get_layer(footer->text_layer), is_hidden);
   layer_add_child(footer->layer, text_layer_get_layer(footer->text_layer));
+  layer_set_hidden(footer->layer, is_hidden);
 
   return footer;
 }
@@ -108,6 +112,7 @@ Layer* chat_footer_get_layer(ChatFooter *footer) {
 void chat_footer_start_animation(ChatFooter *footer) {
   if (footer && footer->spark) {
     claude_spark_start_animation(footer->spark);
+    layer_set_hidden(footer->layer, false);
   }
 }
 
@@ -115,9 +120,13 @@ void chat_footer_stop_animation(ChatFooter *footer) {
   if (footer && footer->spark) {
     claude_spark_stop_animation(footer->spark);
     claude_spark_set_frame(footer->spark, 3);  // Back to frame 4
+    layer_set_hidden(footer->layer, footer->is_disclaimer_hidden);
   }
 }
 
 int chat_footer_get_height(ChatFooter *footer) {
-  return footer ? footer->height : 0;
+  if (!footer) {
+    return 0;
+  }
+  return layer_get_hidden(footer->layer) ? PADDING : footer->height;
 }

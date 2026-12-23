@@ -1,10 +1,12 @@
 #include "activity_list.h"
+#include "claude_spark.h"
 #include "text_size.h"
 
 #define PADDING 10
 #define RIGHT_PADDING 4
 #define EDGE_PADDING 20  // On round displays
 #define ICON_GAP 8
+#define SPARK_OFFSET 3
 #define ROW_GAP 4
 #define MAX_LINE_SIZE 128
 #define MAX_ROW_HEIGHT 200
@@ -24,7 +26,9 @@ static void draw_icon(GContext *ctx, char mark, GRect box) {
   graphics_context_set_stroke_color(ctx, COLOR);
   graphics_context_set_stroke_width(ctx, 3);
   if (mark == MARK_RUNNING) {
-    graphics_draw_circle(ctx, grect_center_point(&box), box.size.w / 2 - 1);
+    // Larger than the other icons, so use the space on the left too
+    GPoint center = grect_center_point(&box);
+    claude_spark_draw_animated(ctx, GPoint(center.x - SPARK_OFFSET, center.y));
   } else if (mark == MARK_FAILED) {
     graphics_draw_line(ctx, GPoint(left + 1, top + 1), GPoint(right - 1, bottom - 1));
     graphics_draw_line(ctx, GPoint(left + 1, bottom - 1), GPoint(right - 1, top + 1));
@@ -115,4 +119,23 @@ int activity_list_draw(GContext *ctx, const char *text, int width, int y) {
     height += size.h + ROW_GAP;
   }
   return height + PADDING;
+}
+
+bool activity_list_is_running(const char *text) {
+  for (const char *line = text; line; line = strchr(line, '\n')) {
+    line += *line == '\n';
+    if (*line == MARK_RUNNING) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void activity_list_stop(char *text) {
+  for (char *line = text; line; line = strchr(line, '\n')) {
+    line += *line == '\n';
+    if (*line == MARK_RUNNING) {
+      *line = MARK_FAILED;
+    }
+  }
 }

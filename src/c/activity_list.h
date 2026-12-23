@@ -18,3 +18,13 @@
  * @return Height in pixels
  */
 int activity_list_draw(GContext *ctx, const char *text, int width, int y);
+
+/**
+ * Whether a step is still going on, which is shown as an animated spark.
+ */
+bool activity_list_is_running(const char *text);
+
+/**
+ * Mark the steps that are still going on as failed.
+ */
+void activity_list_stop(char *text);
