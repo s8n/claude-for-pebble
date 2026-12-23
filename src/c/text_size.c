@@ -18,7 +18,7 @@ GFont text_size_get_message_font(void) {
 }
 
 GFont text_size_get_detail_font(void) {
-  return font_for_size(FONT_KEY_GOTHIC_14, FONT_KEY_GOTHIC_18, FONT_KEY_GOTHIC_24);
+  return font_for_size(FONT_KEY_GOTHIC_14_BOLD, FONT_KEY_GOTHIC_18_BOLD, FONT_KEY_GOTHIC_24_BOLD);
 }
 
 GFont text_size_get_footer_font(void) {

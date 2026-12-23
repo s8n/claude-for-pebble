@@ -7,6 +7,7 @@
 #define MAX_MESSAGES 10
 #define SCROLL_OFFSET 60
 #define ROUND_FOOTER_MIN_Y 30
+#define ROUND_MESSAGE_MIN_HEIGHT 80
 #define RETRY_HINT "Select: try again\nHold: new question"
 
 // Give up on a reply after this long. Must be longer than TOTAL_TIMEOUT_MS in
@@ -162,10 +163,17 @@ static void rebuild_scroll_content(void) {
 
   for (int i = 0; i < s_message_count; i++) {
     const Message *message = &s_messages[i];
+#if defined(PBL_ROUND)
+    // Start on the next page if hardly anything would be visible on this one
+    int page_space = scroll_step() - y_offset % scroll_step();
+    if (page_space < ROUND_MESSAGE_MIN_HEIGHT) {
+      y_offset += page_space;
+    }
+#endif
     s_last_message_y = y_offset;
     y_offset += add_bubble(message->text, message->is_user ? MessageStyleUser : MessageStyleClaude, y_offset);
     if (message->activity[0]) {
-      y_offset += add_bubble(message->activity, MessageStyleDetail, y_offset);
+      y_offset += add_bubble(message->activity, MessageStyleActivity, y_offset);
     }
   }
   if (s_can_retry) {

@@ -378,11 +378,11 @@ test('shows what Claude is doing while it answers', () => {
   const blocks = TOOL_TURN.map(streamBlock).join('');
   for (let i = 0; i < blocks.length; i += 37) request.receive(blocks.slice(i, i + 37));
   const seen = activityOf(app);
-  assert.deepEqual(seen, ['Thinking…', 'Thought', 'Thought\nCalling complete_tasks…', 'Thought\nCalled complete_tasks']);
+  assert.deepEqual(seen, ['~Thinking…', '+Thought', '+Thought\n~complete tasks', '+Thought\n+complete tasks']);
   request.receive(streamEnd('end_turn'));
   request.onload();
   assert.equal(app.lastSent().RESPONSE_TEXT, 'Done.');
-  assert.equal(app.lastSent().ACTIVITY, 'Thought\nCalled complete_tasks');
+  assert.equal(app.lastSent().ACTIVITY, '+Thought\n+complete tasks');
   // Put together the same as without streaming
   assert.deepEqual(plain(app.ask('Did you?').body.messages[1].content), TOOL_TURN.slice(2));
 });
@@ -391,7 +391,7 @@ test('works when a stream arrives all at once, or as plain JSON', () => {
   const app = startApp(ACTIVITY);
   app.ask('Hi', true).respond(200, streamStart + TOOL_TURN.map(streamBlock).join('') + streamEnd('end_turn'));
   assert.equal(app.lastSent().RESPONSE_TEXT, 'Done.');
-  assert.match(app.lastSent().ACTIVITY, /Called complete_tasks/);
+  assert.match(app.lastSent().ACTIVITY, /\+complete tasks/);
   app.ask('Hi', true).respond(200, reply('Plain'));
   assert.equal(app.lastSent().RESPONSE_TEXT, 'Plain');
   assert.equal('ACTIVITY' in app.lastSent(), false);
@@ -423,9 +423,9 @@ test('says when a tool failed, gave no result or ran more than once', () => {
   const request = app.ask('Hi', true);
   request.receive(streamStart + [call('1', 'add'), result('1', false), call('2', 'add'), result('2', false),
     call('3', 'add'), result('3', true), search, found, call('4', 'slow')].map(streamBlock).join(''));
-  assert.equal(activityOf(app).at(-1), 'Called add ×2\nadd failed\nWeb search failed\nCalling slow…');
+  assert.equal(activityOf(app).at(-1), '+add x2\n!add\n!Web search\n~slow');
   request.onerror();
-  assert.equal(app.lastSent().ACTIVITY, 'Called add ×2\nadd failed\nWeb search failed\nNo result from slow');
+  assert.equal(app.lastSent().ACTIVITY, '+add x2\n!add\n!Web search\n!slow: no result');
 });
 
 test('sends activity one at a time, and only the latest', () => {
@@ -433,9 +433,9 @@ test('sends activity one at a time, and only the latest', () => {
   app.holdSends = true;
   const request = app.ask('Hi', true);
   request.receive(streamStart + TOOL_TURN.slice(0, 5).map(streamBlock).join(''));
-  assert.deepEqual(activityOf(app), ['Thinking…']);
+  assert.deepEqual(activityOf(app), ['~Thinking…']);
   app.confirmSend();
-  assert.deepEqual(activityOf(app), ['Thinking…', 'Thought\nCalled complete_tasks']);
+  assert.deepEqual(activityOf(app), ['~Thinking…', '+Thought\n+complete tasks']);
 });
 
 test('does not stream or send activity unless asked to', () => {
@@ -503,4 +503,65 @@ test('tells the watch whether to hide the disclaimer', () => {
   assert.deepEqual(plain(app.lastSent()), { READY_STATUS: 1, HIDE_DISCLAIMER: 0 });
   app.listeners.webviewclosed({ response: JSON.stringify({ ...KEY, hide_disclaimer: 'true' }) });
   assert.deepEqual(plain(app.lastSent()), { READY_STATUS: 1, HIDE_DISCLAIMER: 1 });
+});
+
+// fetch() as on Android, where "respond" gets a function that sends a part
+const withFetch = (stored, respond) => {
+  const calls = [];
+  const fetch = (url, options) => {
+    calls.push({ url, ...options, body: JSON.parse(options.body) });
+    return respond(calls.length);
+  };
+  const app = startApp(stored, { fetch, Response, TextDecoder, AbortController });
+  return { app, calls };
+};
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+test('streams with fetch where it exists', async () => {
+  let stream;
+  const { app, calls } = withFetch(ACTIVITY, async () =>
+    new Response(new ReadableStream({ start: (controller) => { stream = controller; } })));
+  const send = async (text) => { stream.enqueue(text); await settle(); };
+  app.ask('Tick off fries', true);
+  await settle();
+  assert.equal(app.requests.length, 0);
+  assert.equal(calls[0].headers['anthropic-dangerous-direct-browser-access'], 'true');
+
+  await send(Buffer.from(streamStart + TOOL_TURN.slice(0, 2).map(streamBlock).join('')));
+  assert.ok(activityOf(app).length > 0);
+  assert.equal(app.lastSent().RESPONSE_TEXT, undefined);
+  // Cut in the middle of a character
+  const rest = Buffer.from(TOOL_TURN.slice(2, -1).map(streamBlock).join('') +
+    streamBlock({ type: 'text', text: 'Café' }, 9) + streamEnd('end_turn'));
+  const cut = rest.indexOf(0xc3) + 1;
+  await send(rest.subarray(0, cut));
+  await send(rest.subarray(cut));
+  stream.close();
+  await settle();
+  assert.equal(app.lastSent().RESPONSE_TEXT, 'Café');
+});
+
+test('handles failures of fetch', async () => {
+  const cors = { error: { message: 'CORS requests are not allowed for this Organization' } };
+  const refused = withFetch(ACTIVITY, async () => new Response(JSON.stringify(cors), { status: 401 }));
+  refused.app.ask('Hi', true);
+  await settle();
+  refused.app.requests[0].respond(200, reply('Hello'));
+  assert.equal(refused.app.lastSent().RESPONSE_TEXT, 'Hello');
+
+  const offline = withFetch(ACTIVITY, () => Promise.reject(new TypeError('Failed to fetch')));
+  offline.app.ask('Hi', true);
+  await settle();
+  assert.match(offline.app.lastSent().RESPONSE_TEXT, /Network error/);
+  // Not sent again by itself, as tools may have run
+  assert.equal(offline.calls.length + offline.app.requests.length, 1);
+});
+
+test('does not use fetch with other services or without activity', () => {
+  for (const stored of [{ ...ACTIVITY, base_url: 'https://other.example/v1/messages' }, KEY]) {
+    const { app, calls } = withFetch(stored, () => assert.fail());
+    app.ask('Hi', true);
+    assert.equal(app.requests.length, 1);
+    assert.equal(calls.length, 0);
+  }
 });

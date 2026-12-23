@@ -1,11 +1,13 @@
 // Describes what Claude is doing, for the watch: one line for each finished step,
-// then what is happening now.
+// then what is happening now. Each line starts with a mark, which the watch shows
+// as an icon: see src/c/activity_list.c.
+var MARKS = { running: '~', done: '+', failed: '!' };
 
-var KNOWN_TOOLS = {
-  web_search: ['Searching the web…', 'Searched the web', 'Web search failed'],
-  code_execution: ['Running code…', 'Ran code', 'Code failed'],
-  bash_code_execution: ['Running code…', 'Ran code', 'Code failed'],
-  text_editor_code_execution: ['Running code…', 'Ran code', 'Code failed']
+var TOOL_NAMES = {
+  web_search: 'Web search',
+  code_execution: 'Code',
+  bash_code_execution: 'Code',
+  text_editor_code_execution: 'Code'
 };
 
 function isError(result) {
@@ -19,10 +21,9 @@ function createActivity() {
   var thinkingMs = 0;
   var calls = [];
 
+  // Spaces let long names wrap
   function describeCall(call) {
-    var labels = KNOWN_TOOLS[call.name] ||
-      ['Calling ' + call.name + '…', 'Called ' + call.name, call.name + ' failed'];
-    return labels[call.state];
+    return MARKS[call.state] + (TOOL_NAMES[call.name] || call.name.replace(/_/g, ' '));
   }
 
   return {
@@ -42,13 +43,13 @@ function createActivity() {
       if (block.tool_use_id) {
         calls.forEach(function (call) {
           if (call.id === block.tool_use_id) {
-            call.state = isError(block) ? 2 : 1;
+            call.state = isError(block) ? 'failed' : 'done';
           }
         });
         return true;
       }
       if (/_tool_use$/.test(block.type)) {
-        calls.push({ id: block.id, name: block.name, state: 0 });
+        calls.push({ id: block.id, name: block.name, state: 'running' });
         return true;
       }
       return false;
@@ -59,12 +60,12 @@ function createActivity() {
       var lines = [];
       var counts = {};
       if (hasThought) {
-        // Unknown on iOS, where a response arrives all at once
+        // Unknown if the response arrived all at once
         var seconds = Math.round(thinkingMs / 1000);
-        lines.push(seconds > 0 ? 'Thought for ' + seconds + 's' : 'Thought');
+        lines.push(MARKS.done + (seconds > 0 ? 'Thought for ' + seconds + 's' : 'Thought'));
       }
       calls.forEach(function (call) {
-        if (call.state === 0) {
+        if (call.state === 'running') {
           return;
         }
         var line = describeCall(call);
@@ -74,14 +75,14 @@ function createActivity() {
         }
       });
       lines = lines.map(function (line) {
-        return counts[line] > 1 ? line + ' ×' + counts[line] : line;
+        return counts[line] > 1 ? line + ' x' + counts[line] : line;
       });
 
-      var running = calls.filter(function (call) { return call.state === 0; });
+      var running = calls.filter(function (call) { return call.state === 'running'; });
       if (isFinal) {
-        running.forEach(function (call) { lines.push('No result from ' + call.name); });
+        running.forEach(function (call) { lines.push(MARKS.failed + describeCall(call).slice(1) + ': no result'); });
       } else if (isThinking) {
-        lines.push('Thinking…');
+        lines.push(MARKS.running + 'Thinking…');
       } else {
         running.forEach(function (call) { lines.push(describeCall(call)); });
       }

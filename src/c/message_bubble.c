@@ -1,4 +1,5 @@
 #include "message_bubble.h"
+#include "activity_list.h"
 #include "text_size.h"
 
 #define MESSAGE_PADDING 10
@@ -11,7 +12,8 @@
 
 struct MessageBubble {
   Layer *layer;
-  TextLayer *text_layer;
+  TextLayer *text_layer;  // NULL for MessageStyleActivity
+  const char *text;
   MessageStyle style;
   int max_width;
 };
@@ -29,6 +31,10 @@ static void background_update_proc(Layer *layer, GContext *ctx) {
     graphics_fill_rect(ctx, bounds, 0, GCornerNone);  // No rounded corners
   }
   // Claude messages have no background (white on white)
+
+  if (bubble->style == MessageStyleActivity) {
+    activity_list_draw(ctx, bubble->text, bubble->max_width, layer_get_frame(layer).origin.y);
+  }
 }
 
 MessageBubble* message_bubble_create(const char *text, MessageStyle style, int max_width) {
@@ -38,12 +44,18 @@ MessageBubble* message_bubble_create(const char *text, MessageStyle style, int m
   }
 
   bubble->style = style;
+  bubble->text = text;
+  bubble->text_layer = NULL;
   bubble->max_width = max_width;
 
   // Create container layer with background (full width)
   bubble->layer = layer_create_with_data(GRect(0, 0, max_width, 0), sizeof(MessageBubble*));
   layer_set_update_proc(bubble->layer, background_update_proc);
   *(MessageBubble**)layer_get_data(bubble->layer) = bubble;
+
+  if (style == MessageStyleActivity) {
+    return bubble;
+  }
 
   // Create text layer (sized in message_bubble_layout)
   bubble->text_layer = text_layer_create(GRectZero);
@@ -61,6 +73,12 @@ MessageBubble* message_bubble_create(const char *text, MessageStyle style, int m
 
 void message_bubble_layout(MessageBubble *bubble, int y) {
   if (!bubble) {
+    return;
+  }
+
+  if (bubble->style == MessageStyleActivity) {
+    int height = activity_list_draw(NULL, bubble->text, bubble->max_width, y);
+    layer_set_frame(bubble->layer, GRect(0, y, bubble->max_width, height));
     return;
   }
 

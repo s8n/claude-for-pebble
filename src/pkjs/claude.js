@@ -1,8 +1,9 @@
 // Claude Messages API client. This uses XMLHttpRequest because fetch() is not
-// available to PebbleKit JS on iOS.
+// available to PebbleKit JS on iOS, except to stream on Android.
 
 var createActivity = require('./activity').createActivity;
 var createReader = require('./stream').createReader;
+var fetchRequest = require('./fetch_request');
 
 // Thinking counts towards this too, so it is far more than a reply needs. The
 // system prompt is what keeps replies short.
@@ -67,6 +68,10 @@ function systemPrompt(settings) {
   return prompt;
 }
 
+function isAnthropic(settings) {
+  return /^https:\/\/api\.anthropic\.com\//.test(settings.baseUrl);
+}
+
 function buildRequest(settings, messages, system) {
   var servers = enabledServers(settings);
   var tools = [];
@@ -89,7 +94,7 @@ function buildRequest(settings, messages, system) {
 
   // Every question sends the whole conversation, so let the API reuse the part it
   // has seen. Other services behind a custom URL may not accept this.
-  if (/^https:\/\/api\.anthropic\.com\//.test(settings.baseUrl)) {
+  if (isAnthropic(settings)) {
     body.cache_control = { type: 'ephemeral' };
   }
 
@@ -260,6 +265,8 @@ function ask(settings, conversation, onActivity, callback) {
   var xhr = null;
   var timer = null;
   var reader = null;
+  // Other services may not accept requests from a browser, which this counts as
+  var useFetch = settings.showActivity && isAnthropic(settings) && fetchRequest.isSupported();
   var activity = createActivity();
 
   function finish(result) {
@@ -367,6 +374,13 @@ function ask(settings, conversation, onActivity, callback) {
   function handleError() {
     console.log('API error ' + xhr.status);
 
+    // Organizations can refuse requests from browsers
+    if (useFetch && xhr.status === 401 && /CORS/.test(xhr.responseText)) {
+      useFetch = false;
+      send();
+      return;
+    }
+
     // Earlier tool calls can be refused once their server or tool is turned
     // off in settings. Nothing has run yet, so carry on without them.
     var plain = xhr.status === 400 && resumes === 0 && withoutTools(conversation);
@@ -405,11 +419,15 @@ function ask(settings, conversation, onActivity, callback) {
       return;
     }
 
-    xhr = new XMLHttpRequest();
+    xhr = useFetch ? new fetchRequest.FetchRequest() : new XMLHttpRequest();
     xhr.open('POST', settings.baseUrl, true);
     Object.keys(request.headers).forEach(function (name) {
       xhr.setRequestHeader(name, request.headers[name]);
     });
+
+    if (useFetch) {
+      xhr.setRequestHeader('anthropic-dangerous-direct-browser-access', 'true');
+    }
 
     // XMLHttpRequest has no timeout property on iOS
     clearTimeout(timer);
@@ -425,7 +443,7 @@ function ask(settings, conversation, onActivity, callback) {
           onActivity(activity.describe(false));
         }
       });
-      // Not called on iOS, where the response is only read once complete
+      // With XMLHttpRequest, the response usually only arrives once complete
       xhr.onreadystatechange = function () {
         if (xhr.readyState === 3) {
           readStream();

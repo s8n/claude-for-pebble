@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const PKJS = path.join(__dirname, '..', 'src', 'pkjs');
 
 // Runs the phone-side app against stand-ins for the phone's APIs
-function startApp(stored = {}) {
+function startApp(stored = {}, globals = {}) {
   const app = { stored: { ...stored }, sent: [], requests: [], logs: [], urls: [], failSends: 0, listeners: {}, timers: new Map() };
   let nextTimer = 1;
 
@@ -31,6 +31,7 @@ function startApp(stored = {}) {
   }
 
   const context = vm.createContext({
+    ...globals,
     XMLHttpRequest,
     setTimeout: (callback, delay) => { app.timers.set(nextTimer, { callback, delay }); return nextTimer++; },
     clearTimeout: (timer) => { app.timers.delete(timer); },
